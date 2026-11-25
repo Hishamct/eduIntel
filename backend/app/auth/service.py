@@ -4,13 +4,17 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.models import PasswordResetToken
 from app.auth.schemas import LoginRequest, SignupRequest
 from app.auth.security import create_access_token, hash_password, verify_password
 from app.core.config import settings
+from app.core.tenant import PILOT_INSTITUTION_UUID
+from app.institutions.models import InstitutionMembership
+from app.jobs.crypto import encrypt_token_envelope
+from app.jobs.service import enqueue_job
 from app.reports.parent_report_agent import send_email_direct
 from app.users.models import AdminProfile, StudentProfile, TeacherProfile, User
 
@@ -89,19 +93,46 @@ def _hash_token(raw_token: str) -> str:
 
 
 def _dummy_hash_computation() -> None:
-    """Execute synthetic token generation and hashing to provide comparable execution paths."""
+    """Execute synthetic token generation, hashing, and envelope encryption for uniform timing."""
     dummy_token = secrets.token_urlsafe(32)
     _hash_token(dummy_token)
+    encrypt_token_envelope({"token": dummy_token, "recipient": "dummy@example.invalid"})
+
+
+async def _resolve_user_institution_id(db: AsyncSession, user: User) -> Any:
+    """Resolves user's primary institution_id safely, falling back to pilot tenant."""
+    import uuid
+
+    explicit = getattr(user, "institution_id", None)
+    if isinstance(explicit, uuid.UUID):
+        return explicit
+
+    try:
+        res = await db.execute(
+            select(InstitutionMembership.institution_id)
+            .where(
+                InstitutionMembership.user_id == user.id,
+                InstitutionMembership.status == "active",
+            )
+            .limit(1)
+        )
+        candidate = res.scalar_one_or_none()
+        if isinstance(candidate, uuid.UUID):
+            return candidate
+    except Exception:
+        pass
+    return PILOT_INSTITUTION_UUID
 
 
 async def request_password_reset(
     db: AsyncSession, email: str
 ) -> tuple[str | None, str | None]:
     """
-    Process password reset request securely.
+    Process password reset request securely and atomically enqueue durable email dispatch.
     Returns (raw_token, recipient_email) if user exists and is active, else (None, None).
     Executes comparable cryptographic work regardless of whether the user exists.
-    Stores strictly the SHA-256 hash in the database, never the raw token.
+    Stores strictly the SHA-256 hash in password_reset_tokens and an AES-256-GCM
+    encrypted envelope (never plaintext raw_token) in the outbox job payload.
     """
     user = await get_user_by_email(db, email.lower())
     if not user or not user.is_active:
@@ -119,6 +150,21 @@ async def request_password_reset(
         used=False,
     )
     db.add(reset_token)
+
+    inst_id = await _resolve_user_institution_id(db, user)
+    await db.execute(
+        text("SELECT set_config('app.current_institution_id', :inst_id, true)"),
+        {"inst_id": str(inst_id)},
+    )
+    envelope = encrypt_token_envelope({"token": raw_token, "recipient": user.email})
+    await enqueue_job(
+        db,
+        institution_id=inst_id,
+        job_type="email.send_password_reset",
+        payload={"envelope": envelope},
+        created_by_user_id=user.id,
+    )
+
     await db.commit()
     return raw_token, user.email
 
