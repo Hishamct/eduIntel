@@ -20,6 +20,7 @@ from app.teacher.schemas import (
 )
 from app.teacher.service import (
     create_assignment,
+    get_study_material,
     get_teacher_dashboard_summary,
     grade_homework_submission,
     list_all_submissions,
@@ -155,6 +156,20 @@ async def get_study_materials(
         db=db,
         institution_id=tenant.institution_id,
         subject=subject,
+    )
+
+
+@router.get("/study-materials/{material_id}", response_model=StudyMaterialRead)
+async def get_study_material_detail(
+    material_id: uuid.UUID,
+    current_user: User = Depends(require_role("teacher")),
+    tenant: TenantContext = Depends(require_tenant_role("teacher")),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    return await get_study_material(
+        db=db,
+        institution_id=tenant.institution_id,
+        material_id=material_id,
     )
 
 
