@@ -2,7 +2,8 @@ import asyncio
 import logging
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +17,7 @@ from app.core.tenant import (
     require_tenant_role,
     tenant_session_scope,
 )
+from app.jobs.service import enqueue_job
 from app.observability.quota import (
     MeteredRequestContext,
     get_current_metered_context,
@@ -65,6 +67,8 @@ async def _persist_background_report_usage(usage, institution_id: uuid.UUID) -> 
 async def trigger_parent_report(
     student_id: str,
     payload: ParentReportRequest | None = None,
+    sync: bool = Query(default=False),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     current_user: User = Depends(require_role("teacher", "admin")),
     tenant: TenantContext = Depends(require_tenant_role("teacher", "admin")),
     db: AsyncSession = Depends(get_tenant_db),
@@ -173,12 +177,42 @@ async def trigger_parent_report(
             detail="Student has no registered parent email on file. Update student profile before generating report.",
         )
 
-    # Concurrency control & cancellation decoupling
+    if settings.is_production and not settings.ENABLE_TENANT_AI_QUOTAS and get_current_metered_context() is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Tenant AI quotas are disabled or unconfigured in production.",
+        )
+
+    custom_note = payload.custom_message_note if payload else None
+
+    # Default Phase 6.3 path: transactional outbox enqueue returning 202 Accepted
+    if not sync:
+        job = await enqueue_job(
+            db,
+            institution_id=tenant.institution_id,
+            job_type="reports.generate_and_send_parent_report",
+            payload={
+                "student_id": str(uid),
+                "generated_by_user_id": str(current_user.id),
+                "custom_message_note": custom_note,
+            },
+            idempotency_key=idempotency_key.strip() if idempotency_key and idempotency_key.strip() else None,
+            created_by_user_id=current_user.id,
+        )
+        await db.commit()
+        return JSONResponse(
+            status_code=status.HTTP_202_ACCEPTED,
+            content={
+                "job_id": str(job.id),
+                "status": "QUEUED",
+                "message": "Parent progress report queued for generation and delivery.",
+            },
+        )
+
+    # Legacy synchronous execution path (when ?sync=true is requested explicitly)
     await PARENT_REPORT_SEMAPHORE.acquire()
     semaphore_released = False
     request_timed_out_or_cancelled = False
-
-    custom_note = payload.custom_message_note if payload else None
 
     worker_kwargs = {
         "student_id": str(uid),

@@ -577,7 +577,7 @@ class TestParentReportSMTPDelivery:
             async with AsyncClient(transport=transport, base_url="http://test") as client:
                 headers = make_auth_header(teacher)
                 with patch("app.reports.router.generate_and_send_report", side_effect=ParentReportDeliveryError("SMTP auth password secret_123 failed")):
-                    resp = await client.post(f"/reports/parent-report/{student.id}", headers=headers)
+                    resp = await client.post(f"/reports/parent-report/{student.id}?sync=true", headers=headers)
                     assert resp.status_code == 502
                     assert "Failed to generate or deliver progress report" in resp.json()["detail"]
                     assert "secret_123" not in resp.text
@@ -645,7 +645,7 @@ class TestParentReportWorkerAndTelemetry:
             async with AsyncClient(transport=transport, base_url="http://test") as client:
                 headers = make_auth_header(teacher)
                 with patch("app.reports.router.generate_and_send_report", side_effect=ValueError("Test guardrail failure")):
-                    resp = await client.post(f"/reports/parent-report/{student.id}", headers=headers)
+                    resp = await client.post(f"/reports/parent-report/{student.id}?sync=true", headers=headers)
                     assert resp.status_code == 400
             # Allow event loop done callbacks to fire
             await asyncio.sleep(0.01)
