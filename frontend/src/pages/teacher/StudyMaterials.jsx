@@ -1,6 +1,6 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
-import { Sidebar, TopBar, DataTable, FileDropzone } from "../../components/ui";
+import { Sidebar, TopBar, DataTable, FileDropzone, StatusBadge } from "../../components/ui";
 import { logout } from "../../api/auth";
 import apiClient from "../../api/client";
 
@@ -12,6 +12,7 @@ const DEFAULT_MATERIALS = [
     description: "Derivations for inverse trigonometric derivatives and chain rule examples.",
     fileName: "trig_calculus_proofs.pdf",
     extractionMethod: "pdf_text",
+    ingestionStatus: "COMPLETED",
     hasText: true,
     extractedText: "Theorem 3.1: Let f(x) = arcsin(x). By definition, sin(f(x)) = x. Differentiating both sides with respect to x gives cos(f(x)) * f'(x) = 1. Therefore, f'(x) = 1 / cos(f(x)) = 1 / sqrt(1 - x^2).",
     uploadedDate: "26 Sep 2026",
@@ -23,6 +24,7 @@ const DEFAULT_MATERIALS = [
     description: "Class notes on electromagnetic wave propagation in vacuum.",
     fileName: "maxwell_equations_lecture5.png",
     extractionMethod: "ocr",
+    ingestionStatus: "COMPLETED",
     hasText: true,
     extractedText: "Del . E = rho / epsilon_0 (Gauss's Law). Del . B = 0 (Gauss's Law for Magnetism). Del x E = -dB/dt (Faraday's Law). Del x B = mu_0*J + mu_0*epsilon_0*dE/dt (Ampere-Maxwell).",
     uploadedDate: "25 Sep 2026",
@@ -34,6 +36,7 @@ const DEFAULT_MATERIALS = [
     description: "Electrophilic aromatic substitution and nucleophilic additions.",
     fileName: "organic_synthesis_reactions.pdf",
     extractionMethod: "pdf_text",
+    ingestionStatus: "COMPLETED",
     hasText: true,
     extractedText: "Electrophilic aromatic substitution (EAS): Benzene ring reacts with an electrophile E+ generated in situ via Lewis acid catalyst AlCl3. Formation of arenium ion resonance hybrid is rate-determining step.",
     uploadedDate: "24 Sep 2026",
@@ -41,6 +44,7 @@ const DEFAULT_MATERIALS = [
 ];
 
 function mapMaterial(m) {
+  const hasText = !!(m.extracted_text || m.extractedText);
   return {
     id: m.id,
     title: m.title,
@@ -48,12 +52,33 @@ function mapMaterial(m) {
     description: m.description || "No description",
     fileName: m.original_filename || m.fileName || "document.pdf",
     extractionMethod: m.extraction_method || m.extractionMethod || "pdf_text",
-    hasText: !!(m.extracted_text || m.extractedText),
+    ingestionStatus: m.ingestion_status || m.ingestionStatus || (hasText ? "COMPLETED" : "PENDING"),
+    ingestionJobId: m.ingestion_job_id || m.ingestionJobId || null,
+    ingestionError: m.ingestion_error || m.ingestionError || null,
+    hasText,
     extractedText: m.extracted_text || m.extractedText || "",
     uploadedDate: m.created_at ? new Date(m.created_at).toLocaleDateString("en-IN", {
       day: "2-digit", month: "short", year: "numeric",
     }) : m.uploadedDate || "Recent",
   };
+}
+
+function getIngestionBadgeProps(status) {
+  switch (status) {
+    case "COMPLETED":
+      return { variant: "on-track", label: "INDEXED" };
+    case "PROCESSING":
+      return { variant: "info", label: "INDEXING..." };
+    case "QUEUED":
+    case "PENDING":
+      return { variant: "info", label: "QUEUED" };
+    case "FAILED":
+      return { variant: "flagged-at-risk", label: "FAILED" };
+    case "SKIPPED":
+      return { variant: "needs-attention", label: "NO TEXT" };
+    default:
+      return { variant: "info", label: status || "PENDING" };
+  }
 }
 
 export default function StudyMaterials() {
@@ -68,7 +93,7 @@ export default function StudyMaterials() {
 
   const navigate = useNavigate();
 
-  const fetchMaterials = async () => {
+  const fetchMaterials = useCallback(async () => {
     try {
       const res = await apiClient.get("/teacher/study-materials");
       if (res.data && res.data.length > 0) {
@@ -77,11 +102,22 @@ export default function StudyMaterials() {
     } catch (err) {
       console.warn("Backend study materials offline, showing preview items.", err);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchMaterials();
-  }, []);
+  }, [fetchMaterials]);
+
+  useEffect(() => {
+    const hasPendingIngestion = materials.some((m) =>
+      ["PENDING", "QUEUED", "PROCESSING"].includes(m.ingestionStatus)
+    );
+    if (!hasPendingIngestion) return undefined;
+    const timer = setInterval(() => {
+      fetchMaterials();
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [materials, fetchMaterials]);
 
   const handleProfileSelect = (itemId) => {
     if (itemId === "logout") {
@@ -113,11 +149,16 @@ export default function StudyMaterials() {
 
     setIsSubmitting(true);
     try {
-      await apiClient.post("/teacher/study-materials/upload", formData, {
+      const uploadRes = await apiClient.post("/teacher/study-materials/upload", formData, {
         headers: { "Content-Type": undefined },
       });
       await fetchMaterials();
-      alert(`"${newTitle}" uploaded successfully!`);
+      const uploadedStatus = uploadRes?.data?.ingestion_status;
+      if (["PENDING", "QUEUED", "PROCESSING"].includes(uploadedStatus)) {
+        alert(`"${newTitle}" uploaded and queued for background RAG indexing!`);
+      } else {
+        alert(`"${newTitle}" uploaded successfully!`);
+      }
     } catch (err) {
       // In offline preview, inject locally
       const mockMaterial = {
@@ -178,6 +219,15 @@ export default function StudyMaterials() {
           {row.extractionMethod === "ocr" ? "AI OCR Scanned" : "Native PDF Text"}
         </span>
       )
+    },
+    {
+      key: "ingestionStatus",
+      label: "RAG Indexing",
+      sortable: true,
+      render: (row) => {
+        const badgeProps = getIngestionBadgeProps(row.ingestionStatus);
+        return <StatusBadge variant={badgeProps.variant} label={badgeProps.label} />;
+      }
     },
     {
       key: "actions",
