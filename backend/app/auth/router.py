@@ -1,4 +1,4 @@
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import service
@@ -10,7 +10,11 @@ from app.auth.schemas import (
 )
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.rate_limiter import password_reset_limiter
+from app.core.rate_limiter import (
+    login_limiter,
+    password_reset_confirm_limiter,
+    password_reset_limiter,
+)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -31,7 +35,11 @@ async def signup():
     )
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post(
+    "/login",
+    response_model=TokenResponse,
+    dependencies=[Depends(login_limiter)],
+)
 async def login(
     data: LoginRequest,
     response: Response,
@@ -88,20 +96,18 @@ async def logout(response: Response):
 )
 async def password_reset_request(
     data: PasswordResetRequest,
-    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ):
-    raw_token, recipient_email = await service.request_password_reset(db, data.email)
-    if raw_token and recipient_email:
-        background_tasks.add_task(
-            service.send_password_reset_email_background, raw_token, recipient_email
-        )
+    await service.request_password_reset(db, data.email)
     return {
         "message": "If that email is registered, a password reset link has been sent to your email."
     }
 
 
-@router.post("/password-reset/confirm")
+@router.post(
+    "/password-reset/confirm",
+    dependencies=[Depends(password_reset_confirm_limiter)],
+)
 async def password_reset_confirm(
     data: PasswordResetConfirm, db: AsyncSession = Depends(get_db)
 ):
