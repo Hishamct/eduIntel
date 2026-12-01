@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.rate_limiter import ai_query_limiter
 from app.core.tenant import (
     TenantContext,
     get_tenant_context,
@@ -70,6 +71,12 @@ async def query_rag(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Tenant context required for study materials access",
         )
+
+    await ai_query_limiter.enforce(
+        request,
+        institution_id=trusted_tenant_id,
+        actor_id=current_user.id,
+    )
 
     inst_uuid = normalize_institution_id(trusted_tenant_id) if trusted_tenant_id is not None else None
     metered_ctx = None
