@@ -30,6 +30,19 @@ from google.genai import types
 from groq import Groq
 
 from app.core.config import settings
+from app.core.resilience import (
+    CircuitBreakerOpenError,
+    LLMProviderError,
+    ProviderPermanentError,
+    ProviderQuotaExhaustedError,
+    ProviderTransientError,
+    ToolDecisionError,
+    ToolExecutionError,
+    get_circuit_breaker,
+    is_permanent_error,
+    is_rate_limit_error,
+    is_transient_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -64,25 +77,28 @@ def sanitize_prompt_for_provider(prompt: str) -> str:
     return sanitized
 
 
-# --- Provider Exceptions ---
-class LLMProviderError(Exception):
-    """Base exception for LLM provider operations."""
-
-
-class ProviderTransientError(LLMProviderError):
-    """Transient error (503, connection timeout, network drop) eligible for backoff retry."""
-
-
-class ProviderQuotaExhaustedError(LLMProviderError):
-    """HTTP 429 or quota exhaustion; must trigger immediate provider fallback without retry."""
-
-
-class ToolDecisionError(LLMProviderError):
-    """Malformed tool call, invalid JSON arguments, or schema generation failure (Tier 2)."""
-
-
-class ToolExecutionError(LLMProviderError):
-    """Execution error within an invoked tool (Tier 3; must NOT retry LLM provider)."""
+# --- Provider Exceptions (canonical definitions in app.core.resilience) ---
+__all__ = [
+    "CircuitBreakerOpenError",
+    "LLMProviderError",
+    "ProviderPermanentError",
+    "ProviderTransientError",
+    "ProviderQuotaExhaustedError",
+    "ToolDecisionError",
+    "ToolExecutionError",
+    "LLMConfig",
+    "ToolCall",
+    "LLMCallUsage",
+    "is_permanent_error",
+    "is_rate_limit_error",
+    "is_transient_error",
+    "sanitize_prompt_for_provider",
+    "convert_gemini_tools_to_groq_format",
+    "BaseLLMProvider",
+    "GeminiProvider",
+    "GroqProvider",
+    "LLMProviderRegistry",
+]
 
 
 # --- Core Data Structures ---
@@ -110,32 +126,6 @@ class LLMCallUsage:
     output_tokens: int | None
     latency_ms: int
     used_fallback: bool
-
-
-def is_rate_limit_error(e: Exception) -> bool:
-    """Detects whether an exception represents quota exhaustion or rate limits."""
-    msg = str(e).lower()
-    return (
-        "resource_exhausted" in msg
-        or "429" in msg
-        or "quota" in msg
-        or "rate limit" in msg
-        or "tokens per minute" in msg
-    )
-
-
-def is_transient_error(e: Exception) -> bool:
-    """Detects transient network, unavailable, or 503 errors eligible for backoff retry."""
-    msg = str(e).lower()
-    return (
-        "503" in msg
-        or "unavailable" in msg
-        or "overloaded" in msg
-        or "high demand" in msg
-        or "connection reset" in msg
-        or "timed out" in msg
-        or "deadline exceeded" in msg
-    )
 
 
 # --- Bidirectional Tool Schema Mapping ---
@@ -274,49 +264,28 @@ class GeminiProvider(BaseLLMProvider):
             return settings.GEMINI_MODEL
 
     def _execute_with_retry(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
-        max_retries = settings.LLM_MAX_RETRIES
-        backoff_factor = settings.LLM_RETRY_BACKOFF_FACTOR
-        last_error = None
-
-        for attempt in range(max_retries + 1):
-            try:
-                return fn(*args, **kwargs)
-            except Exception as e:
-                last_error = e
-                # HTTP 429 / Quota exhaustion: fail fast immediately for fallback
-                if is_rate_limit_error(e):
-                    logger.warning("[GeminiProvider] Quota exhausted (429). Triggering immediate fallback: %s", e)
-                    raise ProviderQuotaExhaustedError(f"Gemini quota exhausted: {e}") from e
-
-                # Transient 503 / Network errors: retry with backoff
-                if is_transient_error(e) and attempt < max_retries:
-                    sleep_time = backoff_factor ** attempt
-                    logger.warning(
-                        "[GeminiProvider] Transient error on attempt %d/%d. Retrying in %.2fs: %s",
-                        attempt + 1,
-                        max_retries,
-                        sleep_time,
-                        e,
-                    )
-                    time.sleep(sleep_time)
-                    continue
-
-                # Non-transient or exhausted retries
-                if is_transient_error(e):
-                    raise ProviderTransientError(f"Gemini transient error after {max_retries} retries: {e}") from e
-                raise
-
-        raise last_error  # pragma: no cover
+        breaker = get_circuit_breaker("gemini_llm")
+        max_retries = max(0, int(getattr(settings, "LLM_MAX_RETRIES", 2)))
+        backoff_factor = float(getattr(settings, "LLM_RETRY_BACKOFF_FACTOR", 1.5))
+        return breaker.execute_sync(
+            lambda: fn(*args, **kwargs),
+            max_retries=max_retries,
+            backoff_factor=backoff_factor,
+        )
 
     def generate_text(self, prompt: str, config: LLMConfig | None = None) -> tuple[str, LLMCallUsage]:
-        cfg = config or LLMConfig()
+        cfg = config or LLMConfig(timeout_seconds=getattr(settings, "LLM_REQUEST_TIMEOUT_SECONDS", 25))
         model_name = cfg.model_override or self.model
+        timeout_ms = max(1000, int(cfg.timeout_seconds * 1000))
         start = time.monotonic()
 
         def _call():
             return self.client.models.generate_content(
                 model=model_name,
                 contents=prompt,
+                config=types.GenerateContentConfig(
+                    http_options=types.HttpOptions(timeout=timeout_ms),
+                ),
             )
 
         response = self._execute_with_retry(_call)
@@ -334,8 +303,9 @@ class GeminiProvider(BaseLLMProvider):
         return response.text or "", usage
 
     def decide_tools(self, prompt: str, tools: Any, config: LLMConfig | None = None) -> tuple[list[ToolCall], LLMCallUsage]:
-        cfg = config or LLMConfig()
+        cfg = config or LLMConfig(timeout_seconds=getattr(settings, "LLM_REQUEST_TIMEOUT_SECONDS", 25))
         model_name = cfg.model_override or self.model
+        timeout_ms = max(1000, int(cfg.timeout_seconds * 1000))
         start = time.monotonic()
 
         # Wrap in types.Tool if not already
@@ -352,12 +322,15 @@ class GeminiProvider(BaseLLMProvider):
             return self.client.models.generate_content(
                 model=model_name,
                 contents=prompt,
-                config=types.GenerateContentConfig(tools=gemini_tools),
+                config=types.GenerateContentConfig(
+                    tools=gemini_tools,
+                    http_options=types.HttpOptions(timeout=timeout_ms),
+                ),
             )
 
         try:
             response = self._execute_with_retry(_call)
-        except (ProviderQuotaExhaustedError, ProviderTransientError):
+        except (ProviderQuotaExhaustedError, ProviderTransientError, ProviderPermanentError):
             raise
         except Exception as e:
             raise ToolDecisionError(f"Gemini failed to generate tool call decision: {e}") from e
@@ -417,17 +390,31 @@ class GroqProvider(BaseLLMProvider):
         except ImportError:
             return settings.GROQ_FALLBACK_MODEL
 
+    def _execute_with_retry(self, fn: Any) -> Any:
+        breaker = get_circuit_breaker("groq_llm")
+        max_retries = max(0, int(getattr(settings, "LLM_MAX_RETRIES", 2)))
+        backoff_factor = float(getattr(settings, "LLM_RETRY_BACKOFF_FACTOR", 1.5))
+        return breaker.execute_sync(
+            fn,
+            max_retries=max_retries,
+            backoff_factor=backoff_factor,
+        )
+
     def generate_text(self, prompt: str, config: LLMConfig | None = None) -> tuple[str, LLMCallUsage]:
-        cfg = config or LLMConfig()
+        cfg = config or LLMConfig(timeout_seconds=getattr(settings, "LLM_REQUEST_TIMEOUT_SECONDS", 25))
         model_name = cfg.model_override or self.model
         start = time.monotonic()
 
-        response = self.client.chat.completions.create(
-            model=model_name,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=cfg.temperature,
-            max_tokens=cfg.max_output_tokens,
-        )
+        def _call():
+            return self.client.chat.completions.create(
+                model=model_name,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=cfg.temperature,
+                max_tokens=cfg.max_output_tokens,
+                timeout=float(cfg.timeout_seconds),
+            )
+
+        response = self._execute_with_retry(_call)
         latency_ms = int((time.monotonic() - start) * 1000)
         usage_data = getattr(response, "usage", None)
 
@@ -443,19 +430,24 @@ class GroqProvider(BaseLLMProvider):
         return content, usage
 
     def decide_tools(self, prompt: str, tools: Any, config: LLMConfig | None = None) -> tuple[list[ToolCall], LLMCallUsage]:
-        cfg = config or LLMConfig()
+        cfg = config or LLMConfig(timeout_seconds=getattr(settings, "LLM_REQUEST_TIMEOUT_SECONDS", 25))
         model_name = cfg.model_override or self.model
         start = time.monotonic()
 
         groq_tools = convert_gemini_tools_to_groq_format(tools)
-        try:
-            response = self.client.chat.completions.create(
+
+        def _call():
+            return self.client.chat.completions.create(
                 model=model_name,
                 messages=[{"role": "user", "content": prompt}],
                 tools=groq_tools if groq_tools else None,
                 tool_choice="auto" if groq_tools else None,
                 temperature=cfg.temperature,
+                timeout=float(cfg.timeout_seconds),
             )
+
+        try:
+            response = self._execute_with_retry(_call)
         except Exception as e:
             raise ToolDecisionError(f"Groq tool decision failed: {e}") from e
 
