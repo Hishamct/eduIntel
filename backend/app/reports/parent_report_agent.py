@@ -263,22 +263,31 @@ def sanitize_and_whitelist_student_telemetry(raw_data: Any) -> dict[str, Any]:
 
 
 def send_email_direct(to_email: str, subject: str, body: str) -> dict:
-    """Send an email directly via SMTP configured in settings with a hardened 10s socket timeout."""
+    """Send an email directly via configured SMTP transport with hardened timeout and TLS controls."""
     try:
         msg = MIMEText(body)
         msg["Subject"] = subject
         msg["From"] = settings.EMAIL_FROM
         msg["To"] = to_email
 
-        with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10) as server:
-            server.starttls()
-            server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+        timeout_sec = max(1, int(getattr(settings, "SMTP_TIMEOUT_SECONDS", 10)))
+        smtp_port = int(getattr(settings, "SMTP_PORT", 587))
+        use_tls = bool(getattr(settings, "SMTP_USE_TLS", True))
+        smtp_user = str(getattr(settings, "SMTP_USER", "") or "").strip()
+        smtp_password = str(getattr(settings, "SMTP_PASSWORD", "") or "")
+
+        smtp_cls = smtplib.SMTP_SSL if smtp_port == 465 else smtplib.SMTP
+        with smtp_cls(settings.SMTP_HOST, smtp_port, timeout=timeout_sec) as server:
+            if use_tls and smtp_port != 465:
+                server.starttls()
+            if smtp_user:
+                server.login(smtp_user, smtp_password)
             server.sendmail(settings.EMAIL_FROM, [to_email], msg.as_string())
         logger.info("[Email Success] Sent progress report to %s", to_email)
         return {"status": "sent"}
     except Exception as e:
         logger.error("[Email Error] Failed to send email via SMTP to %s: %s", to_email, e)
-        return {"status": "error", "detail": str(e)}
+        return {"status": "error", "detail": str(e), "error_type": type(e).__name__}
 
 
 def _execute_parent_report_pipeline(
