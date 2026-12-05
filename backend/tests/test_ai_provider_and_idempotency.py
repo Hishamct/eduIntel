@@ -126,7 +126,10 @@ class TestProviderAbstractionAndPII:
         transient_err = RuntimeError("503 Service Unavailable: Model backend temporarily overloaded")
         mock_client.models.generate_content.side_effect = [transient_err, transient_err, mock_response]
 
-        with patch("time.sleep") as mock_sleep:
+        with (
+            patch.object(settings, "LLM_RETRY_JITTER_ENABLED", False),
+            patch("app.core.resilience.time.sleep") as mock_sleep,
+        ):
             provider = GeminiProvider(client=mock_client, model="gemini-2.5-flash")
             text_out, usage = provider.generate_text("Test prompt")
 
