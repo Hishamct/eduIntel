@@ -36,6 +36,37 @@ class Settings(BaseSettings):
     DB_POOL_PRE_PING: bool = True
     DB_ECHO: bool = False
 
+    # Redis Operational Infrastructure Settings (Phase 6 Step 6.1)
+    REDIS_URL: str = "redis://localhost:6379/0"
+    REDIS_MAX_CONNECTIONS: int = 20
+    REDIS_SOCKET_TIMEOUT_SECONDS: float = 2.0
+    REDIS_CONNECT_TIMEOUT_SECONDS: float = 2.0
+    REDIS_HEALTH_CHECK_INTERVAL_SECONDS: int = 30
+    REDIS_RETRY_ON_TIMEOUT: bool = True
+
+    # Background Job Engine Settings (Phase 6 Step 6.2)
+    DISPATCHER_DATABASE_URL: str | None = None
+    WORKER_DATABASE_URL: str | None = None
+    REAPER_DATABASE_URL: str | None = None
+    JOB_DEFAULT_QUEUE_NAME: str = "arq:queue"
+    JOB_OUTBOX_BATCH_SIZE: int = 50
+    JOB_OUTBOX_LEASE_SECONDS: int = 30
+    JOB_OUTBOX_POLL_INTERVAL_SECONDS: float = 0.5
+    JOB_WORKER_DEFAULT_TIMEOUT_SECONDS: int = 300
+    JOB_WORKER_HEARTBEAT_INTERVAL_SECONDS: int = 30
+    JOB_WORKER_MAX_CONCURRENT: int = 10
+    JOB_REAPER_INTERVAL_SECONDS: int = 30
+    JOB_LOST_QUEUED_THRESHOLD_SECONDS: int = 300
+    JOB_REAPER_BATCH_SIZE: int = 100
+    JOB_DEFAULT_MAX_ATTEMPTS: int = 3
+    JOB_BACKOFF_BASE_SECONDS: int = 10
+
+    # Worker Observability Settings (Phase 6 Step 6.6)
+    WORKER_HEALTH_HEARTBEAT_TTL_SECONDS: int = 90
+    WORKER_HEALTH_STALE_THRESHOLD_SECONDS: int = 60
+    WORKER_METRICS_REDIS_SYNC: bool = True
+    WORKER_OBSERVABILITY_DEFAULT_WINDOW_HOURS: int = 24
+
     # Disaster Recovery & Quiescence (ADR-0009)
     MAINTENANCE_FLAG_PATH: str = "/tmp/eduintel_maintenance.flag"  # nosec B108
 
@@ -45,12 +76,27 @@ class Settings(BaseSettings):
     AUTH_COOKIE_SECURE: bool | None = None
     AUTH_COOKIE_PATH: str = "/"
 
-    # Dynamic AI Configuration Settings (Phase 5 Step 1)
+    # Dynamic AI Configuration Settings (Phase 5 Step 1 & Phase 6 Step 6.5)
     GEMINI_MODEL: str = "gemini-1.5-flash"
     GROQ_FALLBACK_MODEL: str = "openai/gpt-oss-120b"
     LLM_REQUEST_TIMEOUT_SECONDS: int = 25
     LLM_MAX_RETRIES: int = 2
     LLM_RETRY_BACKOFF_FACTOR: float = 1.5
+    LLM_RETRY_MAX_DELAY_SECONDS: float = 8.0
+    LLM_RETRY_JITTER_ENABLED: bool = True
+    EMBEDDING_REQUEST_TIMEOUT_SECONDS: int = 25
+
+    # External Service Resilience & Circuit Breakers (Phase 6 Step 6.5)
+    CIRCUIT_BREAKER_ENABLED: bool = True
+    CIRCUIT_BREAKER_FAILURE_THRESHOLD: int = 5
+    CIRCUIT_BREAKER_RECOVERY_TIMEOUT_SECONDS: int = 30
+    CIRCUIT_BREAKER_HALF_OPEN_MAX_CALLS: int = 2
+    CIRCUIT_BREAKER_SUCCESS_THRESHOLD: int = 2
+    CIRCUIT_BREAKER_REDIS_SYNC: bool = True
+
+    # SMTP Delivery Hardening (Phase 6 Step 6.5)
+    SMTP_TIMEOUT_SECONDS: int = 10
+    SMTP_USE_TLS: bool = True
 
     # Dynamic Pricing Versioning Matrix (INR per 1k tokens)
     AI_PRICING_VERSION: str = "2026-11-v1"
@@ -74,6 +120,18 @@ class Settings(BaseSettings):
     MAX_CONCURRENT_STREAMS_PER_INSTITUTION: int = 10
     STREAMING_LOOKAHEAD_CHARS: int = 384
     GUARDRAIL_TIMEOUT_MS: int = 150
+
+    # Distributed Coordination & Rate Limiting (Phase 6 Step 6.4 / P6-04-01)
+    STREAM_LEASE_TTL_SECONDS: int = 90
+    STREAM_HEARTBEAT_INTERVAL_SECONDS: int = 25
+    STREAM_CONCURRENCY_FAIL_SOFT: bool = True
+    STREAM_USE_REDIS: bool = True
+    RATE_LIMIT_USE_REDIS: bool = True
+    RATE_LIMIT_FAIL_SOFT: bool = True
+    RATE_LIMIT_LOGIN: int = 15
+    RATE_LIMIT_PASSWORD_RESET_CONFIRM: int = 10
+    RATE_LIMIT_AI_REQUESTS: int = 30
+    RATE_LIMIT_OCR_REQUESTS: int = 15
 
     # Agent Durable Session & Concurrency Limits
     AGENT_GENERATION_LEASE_SECONDS: int = 60
@@ -141,6 +199,20 @@ class Settings(BaseSettings):
         if env == "production" and v:
             raise ValueError("In production, ALLOW_UNMETERED_AI_TEST_BYPASS is strictly forbidden.")
         return v
+
+    @field_validator("REDIS_URL")
+    @classmethod
+    def validate_redis_url(cls, v: str) -> str:
+        stripped = v.strip()
+        if not (
+            stripped.startswith("redis://")
+            or stripped.startswith("rediss://")
+            or stripped.startswith("unix://")
+        ):
+            raise ValueError(
+                f"Invalid REDIS_URL scheme: '{v}'. Must begin with redis://, rediss://, or unix://"
+            )
+        return stripped
 
     @property
     def is_production(self) -> bool:
