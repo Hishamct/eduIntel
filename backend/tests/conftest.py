@@ -549,11 +549,13 @@ def mock_chroma_embeddings(monkeypatch):
 
 @pytest_asyncio.fixture(autouse=True)
 async def reset_app_engine_pool():
-    """Teardown fixture that disposes pooled connections on global engine."""
+    """Teardown fixture that disposes pooled connections on global DB engine and Redis manager."""
     yield
     from app.core.database import engine
+    from app.core.redis import redis_manager
 
     await engine.dispose()
+    await redis_manager.close()
 
 
 @pytest.fixture(autouse=True)
@@ -566,3 +568,24 @@ def reset_ml_shutdown_gate():
         yield
     finally:
         _reset_ml_shutdown_state_for_testing()
+
+
+@pytest.fixture(autouse=True)
+def reset_distributed_coordination_state():
+    """Isolates Phase 6.4/6.5 rate limiters, stream leases, circuit breakers, and metrics between tests."""
+    from app.core.coordination import coordination_metrics
+    from app.core.rate_limiter import reset_all_rate_limiters
+    from app.core.resilience import reset_all_circuit_breakers
+    from app.guardrails.streaming_buffer import institutional_stream_manager
+
+    reset_all_rate_limiters()
+    institutional_stream_manager.reset()
+    coordination_metrics.reset()
+    reset_all_circuit_breakers()
+    try:
+        yield
+    finally:
+        reset_all_rate_limiters()
+        institutional_stream_manager.reset()
+        coordination_metrics.reset()
+        reset_all_circuit_breakers()
