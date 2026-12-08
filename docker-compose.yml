@@ -22,11 +22,88 @@ services:
       context: ./backend
     restart: unless-stopped
     env_file: ./backend/.env
-    depends_on: [postgres, chromadb]
+    depends_on: [postgres, chromadb, redis]
     volumes:
       - uploads:/app/uploads
       - chroma_data:/app/chroma_data
       - ./backend/app/ml/models:/app/app/ml/models
+
+  redis:
+    image: redis:7.2-alpine
+    restart: unless-stopped
+    command: >
+      redis-server
+      --appendonly yes
+      --appendfsync everysec
+      --maxmemory 256mb
+      --maxmemory-policy noeviction
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  dispatcher:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    command: ["python", "-m", "app.jobs.dispatcher"]
+    env_file: ./backend/.env
+    depends_on:
+      postgres:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.jobs.telemetry", "--check-role", "dispatcher"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  worker:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    command: ["arq", "app.jobs.worker.WorkerSettings"]
+    env_file: ./backend/.env
+    depends_on:
+      postgres:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.jobs.telemetry", "--check-role", "worker"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    volumes:
+      - uploads:/app/uploads
+      - chroma_data:/app/chroma_data
+      - ./backend/app/ml/models:/app/app/ml/models
+
+  reaper:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    command: ["python", "-m", "app.jobs.reaper"]
+    env_file: ./backend/.env
+    depends_on:
+      postgres:
+        condition: service_started
+      redis:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.jobs.telemetry", "--check-role", "reaper"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
 
   frontend:
     build:
@@ -49,3 +126,4 @@ volumes:
   chroma_data:
   caddy_data:
   caddy_config:
+  redis_data:
