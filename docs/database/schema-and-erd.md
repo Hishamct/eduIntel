@@ -733,4 +733,23 @@ Phase 5 introduced 13 new application tables supporting tool idempotency, durabl
   - `created_at`: `TIMESTAMPTZ` (NOT NULL DEFAULT NOW()).
   - *Trigger:* PostgreSQL `trg_prevent_quota_log_mutation` raising exception on any `UPDATE` or `DELETE`, guaranteeing an immutable append-only compliance audit trail.
 
+### 6.5 Phase 6 Background Job Engine & Async Ingestion Extensions (Migrations 0033–0034)
+All three job tables enforce `FORCE ROW LEVEL SECURITY` with least-privilege isolation across `eduintel_app`, `eduintel_job_definer`, `eduintel_dispatcher`, `eduintel_worker`, and `eduintel_reaper`:
+- **`background_jobs`**:
+  - `id`: `UUID` (Primary Key), `institution_id`: `UUID` (FK $\to$ `institutions.id`, NOT NULL).
+  - `job_type`, `queue_name`, `payload` (`JSONB`), `status` (`PENDING`, `DISPATCHING`, `QUEUED`, `PROCESSING`, `RETRYING`, `COMPLETED`, `FAILED`, `CANCELLED`).
+  - `idempotency_key`, `dispatch_token` (`UUID`), `dispatch_generation`, `attempt_count`, `max_attempts`, `backoff_base_seconds`.
+  - `locked_by`, `locked_at`, `lock_expires_at`, `next_retry_at`, `queued_at`, `last_dispatched_at`, `started_at`, `completed_at`, `failed_at`, `error_summary`, `result_summary` (`JSONB`), `created_by_user_id`.
+  - *Indexes*: `ix_background_jobs_inst_status_created`, partial `ix_background_jobs_processing_lock_exp` (`status = 'PROCESSING'`), partial `ix_background_jobs_queued_at` (`status = 'QUEUED'`), and partial unique `uq_background_jobs_active_idempotency`.
+- **`job_outbox`**:
+  - `id`: `BIGINT GENERATED ALWAYS AS IDENTITY` (Primary Key), `job_id`: `UUID` (UNIQUE FK $\to$ `background_jobs.id` ON DELETE CASCADE), `institution_id`: `UUID` (FK $\to$ `institutions.id`).
+  - `queue_name`, `payload` (`JSONB`), `status` (`READY`, `CLAIMED`), `claim_token`, `claim_expires_at`, `claimed_at`, `scheduled_at`, `created_at`.
+  - *Indexes*: `ix_job_outbox_scheduled_id`, `ix_job_outbox_institution_id`.
+- **`job_attempts`**:
+  - `id`: `UUID` (Primary Key), `job_id`: `UUID` (FK $\to$ `background_jobs.id` ON DELETE CASCADE), `institution_id`: `UUID`.
+  - `attempt_number`, `worker_id`, `status` (`RUNNING`, `COMPLETED`, `FAILED`), `error_message`, `started_at`, `ended_at`, `execution_duration_ms`.
+  - *Constraints & Indexes*: `uq_job_attempts_job_attempt_num`, `ix_job_attempts_inst_job`.
+- **`study_materials` Extensions (Migration 0034)**:
+  - Adds `ingestion_status` (`PENDING`, `QUEUED`, `PROCESSING`, `COMPLETED`, `FAILED`, `SKIPPED`), `ingestion_job_id` (FK $\to$ `background_jobs.id` ON DELETE SET NULL), `ingestion_error`, and `ingested_at`, indexed by `ix_study_materials_ingestion_job_id`.
+
 

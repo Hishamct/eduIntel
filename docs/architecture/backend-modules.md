@@ -1,6 +1,6 @@
 # EduIntel AI — Backend Modules Architecture
 
-The EduIntel backend is built as a **Modular Monolith** organized into **17 distinct domain modules** grouped across **four functional tiers**. Each module is packaged inside its own directory within [`backend/app/`](file:///home/dell/projects/eduIntel/backend/app/), adhering to clean architecture principles with separate routers, schemas, models, and domain services.
+The EduIntel backend is built as a **Modular Monolith** organized into **18 domain modules** grouped across **four functional tiers**. Each module is packaged inside its own directory within [`backend/app/`](file:///home/dell/projects/eduIntel/backend/app/), adhering to clean architecture principles with separate routers, schemas, models, and domain services.
 
 ---
 
@@ -89,11 +89,15 @@ Shared modules form the foundational layer of the application. They provide iden
 ### 2.1. `core` — Foundation & Infrastructure
 - **Directory**: [`backend/app/core/`](file:///home/dell/projects/eduIntel/backend/app/core/)
 - **Key Files**:
-  - `config.py`: `Settings` class using `pydantic-settings` to parse environment variables (`DATABASE_URL`, `JWT_SECRET_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, etc.).
+  - `config.py`: `Settings` class using `pydantic-settings` to parse environment variables (`DATABASE_URL`, `REDIS_URL`, `WORKER_*`, `CIRCUIT_BREAKER_*`, `GEMINI_API_KEY`, `GROQ_API_KEY`, etc.).
   - `database.py`: Asynchronous engine creation (`create_async_engine`), `AsyncSession` factory (`async_sessionmaker`), and the FastAPI dependency `get_db()`.
+  - `redis.py`: Centralized `RedisManager` with bounded connection pooling, throttled fail-soft recovery, credential masking (`mask_redis_url`), and tenant/global key builders (`build_redis_key`, `build_global_redis_key`).
+  - `rate_limiter.py`: `DistributedRateLimiter` sliding-window limiter backed by Redis ZSETs with fail-soft fallback.
+  - `coordination.py`: `DistributedCoordinationLock` and label-free `CoordinationMetrics` snapshots.
+  - `resilience.py`: Error classification (`QUOTA_EXHAUSTED`, `TRANSIENT`, `PERMANENT`), jittered exponential backoff, and 3-state circuit breakers (`gemini_llm`, `groq_llm`, `gemini_embeddings`, `smtp_delivery`).
   - `tenant.py`: Multi-tenant context extraction (`get_tenant_context`), institutional role validation (`require_tenant_role`), transaction-local tenant DB session (`get_tenant_db`), and privileged platform admin DB session (`get_platform_admin_db`).
   - `models.py`: Declarative Base and `TimestampMixin` (`id`, `created_at`, `updated_at`).
-  - `llm_client.py`: Centralized LLM inference wrapper managing primary Google Gemini (`gemini-3.6-flash`) with automatic rate-limit detection and immediate fallback to Groq (`openai/gpt-oss-120b`). Emits `LLMCallUsage` metrics.
+  - `llm_client.py` & `llm_provider.py`: Centralized circuit-protected LLM inference wrapper managing primary Google Gemini with automatic fallback to Groq. Emits `LLMCallUsage` metrics.
 
 ### 2.2. `auth` — Authentication & Identity
 - **Directory**: [`backend/app/auth/`](file:///home/dell/projects/eduIntel/backend/app/auth/)
@@ -209,14 +213,27 @@ These modules encapsulate document parsing, machine learning inference, vector r
   - `prompt_injection.py`: Heuristic scanner detecting jailbreak attempts, role-play overrides, and system prompt tampering.
   - `anti_cheating.py`: Educational guardrail intercepting direct answer queries and enforcing Socratic pedagogical redirection.
 
-### 5.2. `observability` — Telemetry & Cost Accounting
+### 5.2. `observability` — Telemetry, FinOps & Worker Health
 - **Directory**: [`backend/app/observability/`](file:///home/dell/projects/eduIntel/backend/app/observability/)
 - **Key Files**:
-  - `service.py`: Computes LLM token usage summaries, latency, and expenditure converted to Indian Rupees (₹).
-  - `tracing.py`: Records LangGraph execution trajectories, node transitions, and tool execution times in `agent_trace_logs`.
-  - `models.py`: SQLAlchemy models for `LLMUsageLog` and `AgentTraceLog`.
+  - `router.py`: Exposes admin-only `GET /observability/llm-usage-summary`, `GET /observability/agent-traces/summary`, `GET /observability/agent-traces/{trace_id}`, and `GET /observability/jobs/summary`.
+  - `service.py`: Computes LLM token usage summaries, agent trace summaries, and tenant-scoped background job latency percentiles, throughput, and sanitized DLQ metrics (`get_job_observability_summary`).
+  - `schemas.py`: Response models (`JobObservabilitySummaryResponse`) enforcing sanitized field projection.
+  - `tracing.py`: Records LangGraph execution trajectories (`traced_node`) persisted in `agent_trace_logs`.
+  - `models.py` & `quota/`: SQLAlchemy models and dual-ledger FinOps engine (`MeteredAIService`, `QuotaReconciliationSweeper`).
 
-### 5.3. `gateway` — External Boundary
+### 5.3. `jobs` — Transactional Outbox & Background Workers (Phase 6)
+- **Directory**: [`backend/app/jobs/`](file:///home/dell/projects/eduIntel/backend/app/jobs/)
+- **Key Files**:
+  - `models.py` & `service.py`: `BackgroundJob`, `JobOutbox`, `JobAttempt`, `enqueue_job`, and concurrency-safe cancellation (`cancel_job`).
+  - `dispatcher.py`: `OutboxDispatcher` running under `eduintel_dispatcher`, polling `fn_claim_outbox_batch`, enqueuing zero-trust ARQ pointers, and acknowledging via `fn_acknowledge_outbox_batch`.
+  - `worker.py`: ARQ `WorkerSettings` & `process_job_delivery` running under `eduintel_worker`, claiming jobs via `fn_resolve_and_claim_job`, extending execution leases, and handling retries/DLQ.
+  - `reaper.py`: `JobReaper` running under `eduintel_reaper`, recovering stalled `PROCESSING` leases and lost `QUEUED` jobs with fail-soft Redis telemetry.
+  - `telemetry.py`: `WorkerMetricsRegistry`, TTL-bounded daemon heartbeats, ARQ queue depth inspection, Prometheus text renderer, `WorkerTelemetrySink` hooks for Phase 07, and CLI `--check-role` probe.
+  - `crypto.py` & `email.py`: HKDF + AES-256-GCM encrypted email envelopes with post-delivery payload scrubbing.
+  - `router.py`: Tenant-scoped `GET /jobs/{job_id}` and `POST /jobs/{job_id}/cancel`.
+
+### 5.4. `gateway` — External Boundary
 - **Directory**: [`backend/app/gateway/`](file:///home/dell/projects/eduIntel/backend/app/gateway/)
 - **Status**: Reserved boundary for external API rate limiting, webhook receivers, or third-party LMS integrations.
 

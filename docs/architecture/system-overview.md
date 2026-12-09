@@ -5,15 +5,16 @@
 EduIntel AI is engineered as a **Modular Monolith**. Rather than prematurely distributing components into isolated microservices with network boundaries, the system is consolidated into a single deployable unit while enforcing rigorous modular boundaries internally. 
 
 ### Core Design Principles
-1. **Domain Boundary Separation**: The codebase is partitioned into 16 discrete domain modules. Modules interact strictly via exported service interfaces, never by directly mutating foreign database models or bypassing validation.
+1. **Domain Boundary Separation**: The codebase is partitioned into 18 discrete domain modules (`core`, `auth`, `users`, `institutions`, `student`, `teacher`, `admin`, `announcements`, `ocr`, `rag`, `ml`, `agents`, `mcp`, `reports`, `jobs`, `guardrails`, `observability`, `gateway`). Modules interact strictly via exported service interfaces, never by directly mutating foreign database models or bypassing validation.
 2. **Polyglot Persistence**: The system selects the optimal persistence mechanism for each data type:
-   - *Relational Data (PostgreSQL 16)*: Users, academic grades, finance, schedules, and audit records.
+   - *Relational Data (PostgreSQL 16)*: Users, academic grades, finance, schedules, audit records, and durable transactional-outbox background jobs (`background_jobs`, `job_outbox`, `job_attempts`).
+   - *Ephemeral Coordination & Broker Tier (Redis 7.2)*: ARQ worker transport pointers, distributed rate-limiting ZSETs, streaming slot reservations, circuit-breaker sync, and daemon heartbeats (`redis.py`, `coordination.py`).
    - *Vector Data (ChromaDB)*: High-dimensional semantic embeddings for study materials and portal help documents.
    - *Model Artifacts & Metrics (MLflow)*: Machine learning parameters, metrics, and trained model artifacts.
    - *Blob / File Storage (Local Filesystem / S3)*: Homework photo uploads, PDF lecture notes, and OCR caches.
-3. **Asynchronous Non-Blocking I/O**: The backend leverages Python 3.12's `asyncio` event loop with FastAPI and SQLAlchemy 2.0 AsyncIO to ensure that database queries and network calls do not block concurrent requests.
+3. **Asynchronous Non-Blocking I/O & Background Offloading**: The backend leverages Python 3.12's `asyncio` event loop with FastAPI and SQLAlchemy 2.0 AsyncIO, while offloading heavy OCR/RAG ingestion, transactional emails, and AI parent reports onto an isolated `OutboxDispatcher` -> `ARQ Worker` -> `JobReaper` daemon pipeline.
 4. **Defense-in-Depth AI Guardrails**: All AI interactions pass through layered security filters: PII redaction before persistence or LLM invocation, prompt injection detection, and Socratic anti-cheating interception.
-5. **AI Provider Redundancy & Resiliency**: The core LLM client implements automatic rate-limit detection on Google Gemini (`gemini-3.6-flash`), immediately falling back to Groq (`openai/gpt-oss-120b`) without failing the user's request.
+5. **AI Provider Redundancy & Circuit-Breaker Resilience**: `core/resilience.py` enforces SDK timeouts, equal-jitter exponential backoff retries, error classification (`QUOTA_EXHAUSTED`, `TRANSIENT`, `PERMANENT`), and 3-state circuit breakers across `gemini_llm`, `groq_llm`, `gemini_embeddings`, and `smtp_delivery`, automatically failing over Gemini (`gemini-3.6-flash`) traffic to Groq (`openai/gpt-oss-120b`).
 
 ---
 
@@ -68,18 +69,20 @@ flowchart TD
         Proxy["Caddy Reverse Proxy<br><i>Automatic TLS, Port 80/443</i>"]
     end
 
-    subgraph Application ["Backend Application (FastAPI Modular Monolith)"]
+    subgraph Application ["Backend Application & Worker Daemons (Python 3.12)"]
         API["FastAPI 0.111.0 Async Application<br><i>Uvicorn ASGI Server</i>"]
+        Workers["Background Job Daemons<br><i>dispatcher, worker (ARQ), reaper</i>"]
         subgraph Subsystems ["Internal Modular Subsystems"]
-            SharedMod["Shared: core, auth, users"]
+            SharedMod["Shared: core, auth, users, institutions"]
             PortalMod["Portals: student, teacher, admin, announcements"]
-            IntelMod["Intelligence: ocr, rag, ml, agents, mcp, reports"]
-            GuardMod["Cross-Cutting: guardrails, observability"]
+            IntelMod["Intelligence: ocr, rag, ml, agents, mcp, reports, jobs"]
+            GuardMod["Cross-Cutting: guardrails, observability, gateway"]
         end
     end
 
-    subgraph Persistence ["Persistence Layer"]
-        PG[("PostgreSQL 16 Engine<br><i>Relational DB, Port 5432</i>")]
+    subgraph Persistence ["Persistence & Operational Layer"]
+        PG[("PostgreSQL 16 Engine<br><i>Relational DB, RLS & Outbox (5432)</i>")]
+        Redis[("Redis 7.2 Alpine<br><i>ARQ Queue, Limits, Leases, Heartbeats (6379)</i>")]
         Chroma[("ChromaDB Vector Store<br><i>HNSW Persistent Embeddings</i>")]
         MLflowStore[("MLflow SQLite & Artifacts<br><i>mlflow.db, mlruns/</i>")]
         Disk[("Local Upload Storage<br><i>backend/uploads/</i>")]
@@ -90,7 +93,7 @@ flowchart TD
         GroqClient["Groq Fallback API"]
     end
 
-    SPA -->|"HTTPS REST /api/*"| Proxy
+    SPA -->|"HTTPS REST & SSE /api/*"| Proxy
     Proxy -->|"HTTP Proxy"| API
     
     API --> SharedMod
@@ -98,15 +101,19 @@ flowchart TD
     API --> IntelMod
     API --> GuardMod
 
-    SharedMod -->|"SQLAlchemy 2.0 Async (asyncpg)"| PG
+    SharedMod -->|"SQLAlchemy 2.0 Async / Redis"| PG
+    SharedMod -->|"Rate Limits, Streams, Circuits"| Redis
     PortalMod -->|"SQLAlchemy 2.0 Async"| PG
-    IntelMod -->|"SQLAlchemy 2.0 Async"| PG
+    IntelMod -->|"Transactional Outbox"| PG
+    Workers <-->|"SECURITY DEFINER RPC / Zero-Trust ARQ"| PG
+    Workers <-->|"ARQ Queue, Heartbeats, Metrics"| Redis
+    Workers -->|"Embeddings & Email"| External
     IntelMod -->|"ChromaDB Client"| Chroma
     IntelMod -->|"PyTesseract / PyPDF"| Disk
     IntelMod -->|"MLflow Client"| MLflowStore
-    IntelMod -->|"HTTPS / REST"| GeminiClient
-    IntelMod -->|"HTTPS / REST"| GroqClient
-    GuardMod -->|"Audit Logging"| PG
+    IntelMod -->|"Circuit-Protected HTTPS"| GeminiClient
+    IntelMod -->|"Circuit-Protected HTTPS"| GroqClient
+    GuardMod -->|"Audit & Telemetry"| PG
 ```
 
 ---

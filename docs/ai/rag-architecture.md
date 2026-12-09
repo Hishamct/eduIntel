@@ -53,28 +53,21 @@ Vector persistence is managed by ChromaDB ([`backend/app/rag/service.py`](file:/
 - **Model**: Google Gemini `models/embedding-001`.
 - **Dimensionality**: 768-dimensional floating-point vectors.
 - **Distance Metric**: Cosine similarity (`hnsw:space: cosine`).
-- **Resiliency & Retries**: Wrapped in exponential backoff retry logic (`tenacity`) to absorb transient Google API rate limits.
+- **Resiliency & Retries**: Wrapped with timeout enforcement, jittered retries, and the `gemini_embeddings` 3-state circuit breaker (`backend/app/core/resilience.py`, surfaced on `/health/redis`).
 
 ---
 
-## 3. Document Ingestion Pipeline
+## 3. Asynchronous Document Ingestion Pipeline (Phase 6 Step 6.3 & 6.5)
 
-1. **Upload Handling**:
-   - The teacher uploads a PDF or scanned homework sheet via `/api/teacher/materials`.
-   - The file is saved to disk under `backend/uploads/{uuid}_{filename}`.
-2. **Text Extraction**:
-   - For digital PDFs: `pypdf.PdfReader` extracts clean text streams page by page.
-   - For image uploads or scanned PDFs: `backend/app/ocr/service.py` executes image preprocessing and PyTesseract OCR.
-3. **Text Chunking (Document-Aware)**:
-   - Extracted text is split using `RecursiveCharacterTextSplitter` with mathematical and structural preservation:
-     - Target chunk size: **1,200 characters** (overlap: 150 characters).
-     - **LaTeX Preservation:** Bounded formulas (`$$...$$` and `$...$`) are preserved intact without mid-formula chunk splits.
-     - **Table Header Re-injection:** Markdown and text table headers are automatically re-injected into split rows.
-     - **Metadata Header Injection:** Document title, subject, and section headers are prepended to every chunk to maximize semantic cosine similarity.
-4. **Embedding Generation & Vector Upsert**:
-   - Batch vectors are requested from Google Gemini Embeddings API.
-   - Vectors and metadata are upserted into the `study_materials` ChromaDB collection.
-   - In PostgreSQL, the `study_materials.is_indexed_in_rag` flag is updated to `True`.
+Study material PDF parsing, OCR extraction, semantic chunking, and vector indexing run asynchronously via the `rag.ingest_study_material` background job ([`backend/app/rag/jobs.py`](file:///home/dell/projects/eduIntel/backend/app/rag/jobs.py)):
+1. **Atomic Upload & Outbox Enqueue (`eduintel_app`)**:
+   - The teacher uploads a PDF or note; the file is saved under `backend/uploads/` and a `study_materials` row (`ingestion_status = 'PENDING'`, linked via `ingestion_job_id`) plus a `JobOutbox` row are committed in the same transaction so HTTP uploads return immediately without blocking on OCR or embeddings.
+2. **Worker Text Extraction & Chunking (`eduintel_worker`)**:
+   - Picks up the zero-trust ARQ pointer cleanly via `fn_resolve_and_claim_job`, transitions `ingestion_status` to `PROCESSING`, runs PyPDF/OCR extraction, and splits text using `RecursiveCharacterTextSplitter` (1,200 chars, 150 overlap, preserving `$$...$$` LaTeX and table headers).
+3. **Embedding Generation & Resilience**:
+   - Requests batch vectors via `embed_contents_with_resilience` and upserts into `study_materials` in ChromaDB.
+   - Transient failures preserve `QUEUED`/`RETRYING` backoff progression across intermediate attempts; terminal failures (`NonRetryableJobError` or exhausted `max_attempts`) record `FAILED` with sanitized `ingestion_error`.
+   - If the material is deleted mid-flight (`DELETION_PENDING` or removed), the worker aborts and purges orphan vector chunks safely.
 
 ---
 
