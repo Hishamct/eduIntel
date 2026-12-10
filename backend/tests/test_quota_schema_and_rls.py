@@ -231,7 +231,13 @@ class TestStage71SchemaRegistrationAndPrecision:
         cfg = AlembicConfig("alembic.ini")
         script_dir = ScriptDirectory.from_config(cfg)
         heads = script_dir.get_heads()
-        assert heads == ["c3d4e5f6a7b8"], f"Expected single head c3d4e5f6a7b8, got {heads}"
+        assert heads == ["e5f6a7b8c9d0"], f"Expected single head e5f6a7b8c9d0, got {heads}"
+        rev_34 = script_dir.get_revision("e5f6a7b8c9d0")
+        assert rev_34 is not None
+        assert rev_34.down_revision == "d4e5f6a7b8c9"
+        rev_33 = script_dir.get_revision("d4e5f6a7b8c9")
+        assert rev_33 is not None
+        assert rev_33.down_revision == "c3d4e5f6a7b8"
         rev = script_dir.get_revision("c3d4e5f6a7b8")
         assert rev is not None
         assert rev.down_revision == "b2c3d4e5f6a7"

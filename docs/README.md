@@ -11,10 +11,11 @@ docs/
 ├── README.md                           # This master documentation index
 ├── project/
 │   ├── purpose-and-scope.md            # Vision, business requirements, personas & scope boundaries
-│   └── feature-matrix.md               # Implementation status across 17 backend modules & 23 pages
+│   └── feature-matrix.md               # Implementation status across 18 backend modules & 23 pages
 ├── architecture/
 │   ├── system-overview.md              # System context, data topology, component interaction
-│   ├── backend-modules.md              # Detailed guide to all 17 backend domain modules
+│   ├── backend-modules.md              # Detailed guide to all 18 backend domain modules
+│   ├── redis-infrastructure.md         # Operational Redis tier, ARQ queue, coordination & fail-soft rules
 │   └── adr/                            # Architecture Decision Records
 │       ├── 0001-modular-monolith-pattern.md
 │       ├── 0002-async-sqlalchemy-fastapi.md
@@ -24,10 +25,10 @@ docs/
 │       └── 0006-cloud-database-target-rds-vs-supabase.md
 ├── api/
 │   ├── conventions.md                  # REST conventions, status codes, JSON format & auth headers
-│   └── route-inventory.md              # Complete catalog of all 82+ endpoints across 19 routers
+│   └── route-inventory.md              # Complete catalog of 88 endpoints across mounted FastAPI routers
 ├── database/
-│   ├── schema-and-erd.md               # 34 PostgreSQL tables, dual-ledger FinOps, composite indexes & RLS
-│   └── migrations.md                   # Alembic migration history (32 revisions) and reversibility
+│   ├── schema-and-erd.md               # PostgreSQL tables, FinOps ledger, job engine tables, composite indexes & RLS
+│   └── migrations.md                   # Alembic migration history (34 revisions) and reversibility
 ├── security/
 │   ├── auth-and-rbac.md                # JWT authentication, HttpOnly cookies, tenant-scoping & RBAC
 │   ├── authorization-matrix.md         # Authorization matrix & automated verification suite
@@ -42,7 +43,7 @@ docs/
 │   ├── local-setup.md                  # Local development installation, environment variables & Docker
 │   └── standards-and-workflow.md       # Git branching, commit conventions, code formatting & review rules
 ├── testing/
-│   └── testing-strategy.md             # Pytest harness (800+ tests), 227 FinOps tests, network guard & ratchet
+│   └── testing-strategy.md             # Pytest harness (1,197 tests), FinOps & Phase 6 live suites, network guard & ratchet
 ├── production-readiness/
 │   ├── 00-master-engineering-roadmap.md      # Authoritative Master Engineering Roadmap (Phases 00–10)
 │   ├── 12-phase-4-testing-and-ci-cd-plan.md   # Authoritative Phase 4 plan, 7-step CI/CD roadmap & evidence
@@ -77,17 +78,18 @@ docs/
 - **[Feature Status Matrix](project/feature-matrix.md)**: Exhaustive feature readiness assessment categorized into *Implemented*, *Partially Implemented*, *Planned*, and *Unverified*.
 
 ### 🏛️ 2. Architecture & Design
-- **[System Overview](architecture/system-overview.md)**: High-level architectural patterns, C4 context diagrams, polyglot persistence architecture.
-- **[Backend Modules](architecture/backend-modules.md)**: Four-tier modular monolith layout (Shared, Portal, Intelligence, Cross-Cutting) with module dependency graphs.
+- **[System Overview](architecture/system-overview.md)**: High-level architectural patterns, C4 context diagrams, polyglot persistence architecture, Redis & worker daemons.
+- **[Backend Modules](architecture/backend-modules.md)**: Four-tier modular monolith layout (Shared, Portal, Intelligence, Cross-Cutting including `jobs`) with module dependency graphs.
+- **[Redis Infrastructure](architecture/redis-infrastructure.md)**: Fail-soft operational Redis connection manager, key namespacing, rate limiters, stream leases, circuit sync, and worker heartbeats.
 - **[Architecture Decision Records (ADRs)](architecture/adr/)**: Formal ADRs documenting foundational technical decisions and proposed architectural evolutions.
 
 ### 🔌 3. APIs & Communication
 - **[API Conventions](api/conventions.md)**: REST standard practices, response envelope formats, error handling structures, and HTTP status codes.
-- **[Route Inventory](api/route-inventory.md)**: Full inventory of 82+ API endpoints across 19 routers including new FinOps tenant analytics and Platform Admin quota controls.
+- **[Route Inventory](api/route-inventory.md)**: Full inventory of 88 API endpoints including FinOps analytics, Platform Admin quota controls, background job management, and operational worker/Redis probes.
 
 ### 🗄️ 4. Data & Persistence
-- **[Schema and ERD](database/schema-and-erd.md)**: 34 PostgreSQL relational models, dual-ledger FinOps ledger, session storage, tool idempotency, Migration 0023 composite B-tree indexes, Migration 0025 Row-Level Security policies, and entity relationship diagrams.
-- **[Database Migrations](database/migrations.md)**: Alembic migration sequence (32 revisions through `0032_c3d4e5f6a7b8`), baseline history, bidirectional downgrade reversibility, and ephemeral verification harness.
+- **[Schema and ERD](database/schema-and-erd.md)**: PostgreSQL relational models, dual-ledger FinOps ledger, Phase 6 background job engine (`background_jobs`, `job_outbox`, `job_attempts`), `study_materials` async extensions, composite indexes, RLS policies, and entity relationship diagrams.
+- **[Database Migrations](database/migrations.md)**: Alembic migration sequence (34 revisions through `0034_e5f6a7b8c9d0`), baseline history, bidirectional downgrade reversibility, daemon role isolation, and ephemeral verification harness.
 - **[Phase 3 Database Integrity Implementation Plan](production-readiness/09-phase-3-database-integrity-implementation-plan.md)**: Structured plan for async connection pooling resilience, composite indexing, ephemeral migration verification, AEAD encrypted backups, and Level 4 disaster recovery drills.
 - **[Phase 3 Database Integrity Closure Report](production-readiness/10-phase-3-database-integrity-report.md)**: Final signed-off closure report certifying completion of Phase 03 across Stages 3A–3E (Verdict: **CERTIFIED PRODUCTION READY**).
 
@@ -119,7 +121,7 @@ docs/
 - **[Docker Architecture](deployment/docker-architecture.md)**: Container topology, volume persistence, multi-stage build patterns, and environment variable isolation.
 - **[Deployment Topology](deployment/deployment-topology.md)**: Deployment topology (decommissioned AWS, current local development, proposed Phase 8 cloud architecture).
 - **[Backup & Recovery](operations/backup-and-recovery.md)**: Authenticated AES-256-GCM backup engine (`scripts/backup.sh`), 4-step quiescence, isolated Level 4 restore sandbox drill (`scripts/restore.sh`), and verified RTO/RPO metrics.
-- **[Observability & Monitoring](operations/observability.md)**: Dual-ledger token volume and monetary INR tracking, FinOps sweeper telemetry, trace logs, and future Prometheus/Grafana integrations.
+- **[Observability & Monitoring](operations/observability.md)**: Dual-ledger token volume and INR cost tracking, trace logs, Phase 6 worker health probes (`/health/redis`, `/health/workers`, `/observability/jobs/summary`), and Phase 7 integration hooks.
 
 ---
 

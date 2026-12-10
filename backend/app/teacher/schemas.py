@@ -61,6 +61,10 @@ class StudyMaterialRead(BaseModel):
     original_filename: str
     extracted_text: str | None
     extraction_method: str | None
+    ingestion_status: str = "PENDING"
+    ingestion_job_id: UUID | None = None
+    ingestion_error: str | None = None
+    ingested_at: datetime | None = None
     created_at: datetime
 
 

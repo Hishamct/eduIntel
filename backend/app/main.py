@@ -15,6 +15,7 @@ from app.auth.router import router as auth_router
 from app.core.config import settings
 from app.core.database import engine
 from app.institutions.router import router as institutions_router
+from app.jobs.router import router as jobs_router
 from app.ml.router import router as ml_router
 from app.observability.quota.errors import (
     MissingUsagePolicyPendingError,
@@ -110,15 +111,31 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning("Failed to register main event loop for metered AI adapter: %s", exc)
 
+    # 4. Initialize shared asynchronous Redis connection pool (Phase 6 Step 6.1)
+    try:
+        from app.core.redis import redis_manager
+
+        await redis_manager.initialize()
+    except Exception as exc:
+        logger.warning("[startup] Non-fatal error during Redis pool initialization: %s", exc)
+
     yield
 
-    # 3. Shutdown sequence: Graceful ML & Telemetry Quiescence (Phase 5 Step 3.6 Stage 4)
+    # 5. Shutdown sequence: Graceful ML & Telemetry Quiescence (Phase 5 Step 3.6 Stage 4)
     try:
         from app.ml.router import wait_for_ml_quiescence
 
         await wait_for_ml_quiescence(timeout=5.0)
     except Exception as exc:
         logger.warning("[shutdown] Non-fatal error during ML quiescence drain: %s", exc)
+
+    # 6. Shutdown sequence: Close Redis connection pool (Phase 6 Step 6.1)
+    try:
+        from app.core.redis import redis_manager
+
+        await redis_manager.close()
+    except Exception as exc:
+        logger.warning("[shutdown] Non-fatal error closing Redis pool: %s", exc)
 
 
 app = FastAPI(title="EduIntel AI", lifespan=lifespan)
@@ -220,6 +237,7 @@ app.include_router(ml_router)
 app.include_router(reports_router)
 app.include_router(observability_router)
 app.include_router(finops_router)
+app.include_router(jobs_router)
 
 
 @app.get("/health")
@@ -228,4 +246,69 @@ def health_check():
         "status": "ok",
         "maintenance": is_maintenance_mode(),
     }
+
+
+@app.get("/health/redis")
+async def redis_health_check():
+    """
+    Operational Redis health probe (Phase 6 Step 6.1 & Step 6.4).
+    Performs bounded connectivity ping, measures latency, and returns safe pool metadata
+    plus label-free distributed coordination metrics.
+    Returns HTTP 200 when reachable, HTTP 503 when degraded or unreachable.
+    Never exposes credentials or internal connection strings.
+    """
+    from app.core.coordination import coordination_metrics
+    from app.core.redis import redis_manager
+    from app.core.resilience import get_all_circuit_snapshots
+
+    health = await redis_manager.check_health()
+    health["coordination"] = coordination_metrics.snapshot()
+    health["circuits"] = get_all_circuit_snapshots()
+    status_code = 200 if health["reachable"] else 503
+    return JSONResponse(status_code=status_code, content=health)
+
+
+@app.get("/health/workers")
+async def workers_health_check(require_daemons: bool = False):
+    """
+    Operational background worker & queue health probe (Phase 6 Step 6.6).
+    Reads global Redis daemon heartbeats, ARQ queue depth, and label-free telemetry
+    counters without querying tenant PostgreSQL data or exposing credentials/PII.
+    """
+    from app.core.coordination import coordination_metrics
+    from app.core.redis import redis_manager
+    from app.core.resilience import get_all_circuit_snapshots
+    from app.jobs.telemetry import build_worker_health_report
+
+    redis_health = await redis_manager.check_health()
+    redis_reachable = bool(redis_health.get("reachable"))
+    redis_latency_ms = redis_health.get("latency_ms")
+
+    if redis_reachable:
+        try:
+            async with redis_manager.client_context() as client:
+                payload, status_code = await build_worker_health_report(
+                    client,
+                    redis_reachable=True,
+                    redis_latency_ms=redis_latency_ms,
+                    require_daemons=require_daemons,
+                )
+        except Exception:
+            payload, status_code = await build_worker_health_report(
+                None,
+                redis_reachable=False,
+                redis_latency_ms=redis_latency_ms,
+                require_daemons=require_daemons,
+            )
+    else:
+        payload, status_code = await build_worker_health_report(
+            None,
+            redis_reachable=False,
+            redis_latency_ms=redis_latency_ms,
+            require_daemons=require_daemons,
+        )
+
+    payload["coordination"] = coordination_metrics.snapshot()
+    payload["circuits"] = get_all_circuit_snapshots()
+    return JSONResponse(status_code=status_code, content=payload)
 

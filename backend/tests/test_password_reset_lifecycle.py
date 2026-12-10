@@ -69,10 +69,15 @@ class TestPasswordResetCryptoLifecycle:
         # URL-safe base64 of 32 bytes produces a 43-character string
         assert len(raw_token) == 43
 
-        # Assert record added to database
+        # Assert record added to database (first object is PasswordResetToken, followed by durable job + outbox)
         assert mock_db.add.called
-        added_record = mock_db.add.call_args[0][0]
-        assert isinstance(added_record, PasswordResetToken)
+        token_records = [
+            call.args[0]
+            for call in mock_db.add.call_args_list
+            if isinstance(call.args[0], PasswordResetToken)
+        ]
+        assert len(token_records) == 1
+        added_record = token_records[0]
 
         # Stored token must be 64-char SHA-256 hex digest
         assert len(added_record.token) == 64
@@ -540,11 +545,15 @@ class TestPasswordResetRateLimiting:
                 json={"email": "student@eduintel.ai"},
                 headers=malformed_headers,
             )
-            # Request must not crash (returns 200) and bucket must not use arbitrary string
+            # Request must not crash (returns 200) and bucket must not use arbitrary injected string
             assert resp.status_code == 200
             assert "not_an_ip; DROP TABLE users; --" not in password_reset_limiter.history
-            # Falls back to peer IP (127.0.0.1)
-            assert "127.0.0.1" in password_reset_limiter.history
+            assert all("not_an_ip" not in key for key in password_reset_limiter._touched_keys)
+            # Falls back to peer IP (127.0.0.1) in either Redis touched keys or local fallback history
+            assert (
+                "127.0.0.1" in password_reset_limiter.history
+                or any(key.endswith(":ip:127.0.0.1") or ":ip:127.0.0.1:" in key for key in password_reset_limiter._touched_keys)
+            )
 
         app.dependency_overrides.clear()
 

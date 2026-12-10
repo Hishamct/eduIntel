@@ -272,8 +272,13 @@ export default function StudentRecords() {
 
     setIsSendingReport(true);
     try {
-      await apiClient.post(`/reports/parent-report/${target.id}`, {});
-      alert(`AI Progress report successfully generated and delivered to registered parent email (${target.parentEmail})! Please check your email inbox.`);
+      const res = await apiClient.post(`/reports/parent-report/${target.id}`, {});
+      const jobId = res?.data?.job_id;
+      if (res?.status === 202 && jobId) {
+        alert(`AI Progress report queued for generation and delivery to ${target.parentEmail} (Job ID: ${jobId}).`);
+      } else {
+        alert(`AI Progress report successfully generated and delivered to registered parent email (${target.parentEmail})! Please check your email inbox.`);
+      }
     } catch (err) {
       console.error("Failed to send parent report:", err);
       const detail = err.response?.data?.detail || err.message || "Failed to deliver report";

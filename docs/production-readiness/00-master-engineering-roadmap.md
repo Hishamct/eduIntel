@@ -36,8 +36,8 @@ Following the completion of core database migrations, Row-Level Security, testin
 | **PA** | **Platform Admin Workstream** | Global governance, atomic school onboarding, split RLS policies | 🟢 **COMPLETED** | 2026-11-04 | 2026-11-04 |
 | **04** | **Testing Suite & CI/CD Pipeline** | GitHub Actions, Alembic test harness, network guard, coverage | 🟢 **COMPLETED** | 2026-11-05 | 2026-11-05 |
 | **05** | **AI Safety, Evaluation & Governance**| Guardrails, LLM fallback, durable sessions, RAG eval, quotas | 🟢 **COMPLETED** | 2026-11-06 | 2026-11-14 |
-| **06** | **Background Jobs & System Resilience**| Redis infrastructure, Celery/ARQ task queue, async RAG ingestion | 🟡 **NEXT PHASE** | 2026-11-14 | Future |
-| **07** | **Observability, Tracing & Performance**| OpenTelemetry, Langfuse, Sentry, Prometheus, Grafana, Jaeger | ⚪ **FUTURE** | — | Future |
+| **06** | **Background Jobs & System Resilience**| Redis infrastructure, outbox+ARQ engine, async RAG, resilience, telemetry | 🟢 **COMPLETED** | 2026-12-03 | 2026-12-10 |
+| **07** | **Observability, Tracing & Performance**| OpenTelemetry, Langfuse, Sentry, Prometheus, Grafana, Jaeger | 🟡 **NEXT PHASE** | — | Future |
 | **08** | **Production Deployment & Pilot Launch**| AWS RDS, Redis, worker & OTel deployment, Docker RE2, pilot | ⚪ **FUTURE** | — | Future |
 | **09** | **Real-Time Communication & WebSockets**| Dedicated WebSocket manager, auth, Redis pub/sub, AI streaming | ⚪ **FUTURE** | — | Future |
 | **10** | **Feature Development Lab** | Automated SMS/WhatsApp, behavioral intelligence, pilot features | ⚪ **STANDING EXPANSION** | — | Standing |
@@ -152,52 +152,26 @@ Following the completion of core database migrations, Row-Level Security, testin
 
 ---
 
-## 5. Current Upcoming Phase: Phase 06 — Background Jobs & System Resilience
+## 5. Completed Phase: Phase 06 — Background Jobs & System Resilience
 
-**Primary Responsibility:** Shared Redis operational infrastructure, asynchronous task execution, background RAG processing, distributed coordination, and service resilience.
+**Status:** 🟢 **COMPLETED & VERIFIED (2026-12-10)**  
+**Primary Responsibility:** Shared Redis operational infrastructure, asynchronous task execution via PostgreSQL Transactional Outbox + ARQ, background RAG/email/report offloading, distributed coordination, circuit-breaker resilience, and worker observability foundations.
 
 > [!IMPORTANT]
-> **Redis Architectural Rule:** PostgreSQL remains the sole authoritative durable source of truth. Redis is strictly shared operational infrastructure (task queues, temporary state, rate limits, Pub/Sub, concurrency reservations). Never use Redis as the primary store for financial ledgers, student profiles, attendance, exam submissions, or permanent conversation history.
+> **Redis Architectural Rule:** PostgreSQL remains the sole authoritative durable source of truth. Redis is strictly shared operational infrastructure (ARQ transport pointers, sliding-window rate limits, streaming reservations, circuit sync, daemon heartbeats, metrics hashes). Never use Redis as the primary store for financial ledgers, student profiles, attendance, exam submissions, or permanent conversation history.
 
-* **Step 1: Redis Infrastructure & Integration:**
-  - Multi-environment deployment and configuration (local dev, test, production).
-  - Connection pooling via `redis-py` / `aioredis` with automatic reconnection and lifecycle management.
-  - Password authentication and TLS in transit.
-  - TTL enforcement and LRU memory eviction policies (`maxmemory` caps).
-  - Active health checks and fail-soft behavior when Redis is unavailable (degraded non-blocking fallbacks).
-  - Tenant-aware key namespacing: `eduintel:{env}:{institution_id}:{domain}:{key}`.
-* **Step 2: Background Task Queue:**
-  - Evaluate and select Celery or ARQ with Redis as task broker.
-  - Dedicated worker processes with configurable concurrency.
-  - Exponential backoff retry policies with full jitter.
-  - Task idempotency guarantees and execution timeouts.
-  - Dead-Letter Queue (DLQ) handling for unrecoverable tasks.
-  - Graceful worker shutdown handling (`SIGTERM`/`SIGQUIT`) with job re-queueing.
-* **Step 3: Background RAG Ingestion:**
-  - Decouple PDF document parsing, OCR text extraction, semantic chunking, and ChromaDB vector embeddings from the synchronous HTTP request lifecycle.
-  - Asynchronous ingestion worker pipeline with job status tracking (`QUEUED`, `PROCESSING`, `INDEXED`, `FAILED`).
-  - Worker failure recovery and retries with chunk rollback on fatal errors.
-* **Step 4: Distributed Coordination & Streaming Concurrency:**
-  - **Task P6-04-01 (Redis-Backed Institutional Streaming Concurrency):**
-    - Replace the process-local `InstitutionalStreamManager` (`_active_counts`, `asyncio.Lock`) with a distributed Redis-backed implementation.
-    - Enforce the maximum limit of 10 concurrent streams per institution across multiple Uvicorn workers and multi-pod deployments.
-    - Use atomic Redis operations (counters or Lua scripts) for slot reservations and releases.
-    - Issue unique reservation tokens to verify slot ownership and prevent one request from accidentally releasing another request's reservation.
-    - Implement TTL-based lease auto-expiration to recover abandoned reservations from client disconnects or worker crashes.
-    - Explicitly handle Redis unavailability: fail-soft with a safe fallback policy rather than crashing the application.
-    - Author multi-connection concurrency tests proving accurate ceiling enforcement across independent worker simulations.
-    - Export reservation expiry, rejected reservation counts, and active streaming metrics to the Phase 7 Prometheus/Grafana stack.
-    - *Scope Clarification:* This task manages distributed concurrency limits for HTTP SSE streaming; actual WebSocket endpoints are implemented in Phase 09.
-  - Distributed rate limiting (sliding window rate limiters for auth, public APIs, and LLM queries).
-  - Cross-worker coordination state with explicit TTL lease expiration and stale reservation cleanup.
-  - Distributed locks (Redlock) used strictly where genuinely required. Do not introduce Redlock unless an explicit distributed-lock requirement is established.
-* **Step 5: External Service Resilience:**
-  - Circuit breakers for upstream LLM providers (Gemini, Groq) to prevent thread exhaustion during provider brownouts.
-  - Provider timeout classification (transient 503 vs fatal 400).
-  - SMTP email dispatch resilience with background retry queues.
-* **Step 6: Worker Observability Foundations:**
-  - Export task execution metrics: queue depth, queue wait latency, task duration, success/failure rates, retry counts.
-  - Worker health probes and integration with Phase 7 observability stack (no competing monitoring platforms).
+* **Step 1: Redis Infrastructure & Integration (Completed & Verified):**
+  - Centralized `RedisManager` (`backend/app/core/redis.py`), fail-soft startup and non-blocking recovery, credential-safe `GET /health/redis`, tenant/global key namespacing (`build_redis_key`, `build_global_redis_key`), and pinned `redis==5.3.1` / `hiredis==3.5.0`.
+* **Step 2: Background Task Queue (Completed & Verified):**
+  - Transactional Outbox + `arq==0.28.0` engine (`backend/app/jobs/`, Migration `0033` `d4e5f6a7b8c9`) with `background_jobs`, `job_outbox`, `job_attempts`, `FORCE ROW LEVEL SECURITY`, isolated least-privilege database roles (`eduintel_job_definer`, `eduintel_dispatcher`, `eduintel_worker`, `eduintel_reaper`), 5 `SECURITY DEFINER` PL/pgSQL functions, zero-trust Redis pointers, worker leases/retries, and `JobReaper`.
+* **Step 3: Background RAG Ingestion & Durable Email (Completed & Verified):**
+  - Migration `0034` (`e5f6a7b8c9d0`) extending `study_materials` with async ingestion status and worker RLS grants; `rag.ingest_study_material` (`backend/app/rag/jobs.py`), HKDF+AES-256-GCM encrypted email envelopes & payload scrubbing (`jobs/crypto.py`, `jobs/email.py`), HTTP `202 Accepted` async parent reports (`reports/jobs.py`), tenant-scoped `/jobs/{job_id}` & `/cancel`, and React polling UI.
+* **Step 4: Distributed Coordination & Streaming Concurrency (Completed & Verified):**
+  - **Task P6-04-01:** Redis-backed `InstitutionalStreamManager` enforcing 10 concurrent streams/institution via Lua + ZSET leases (`streaming_buffer.py`), `/agents/portal-assistant/chat/stream` HTTP SSE endpoint, `DistributedRateLimiter` across high-cost/auth routes, single-shard `DistributedCoordinationLock`, and label-free `CoordinationMetrics` on `/health/redis`.
+* **Step 5: External Service Resilience (Completed & Verified):**
+  - Unified error taxonomy (`QUOTA_EXHAUSTED`, `TRANSIENT`, `PERMANENT`), jittered backoff, and 3-state circuit breakers (`gemini_llm`, `groq_llm`, `gemini_embeddings`, `smtp_delivery`) in `backend/app/core/resilience.py`, zero-`UNKNOWN_USAGE` failover in `MeteredAIService`, hardened SMTP delivery, and safe circuit snapshots on `/health/redis`.
+* **Step 6: Worker Observability Foundations (Completed & Verified):**
+  - `backend/app/jobs/telemetry.py` (`WorkerMetricsRegistry`, bounded histogram buckets, TTL-bounded Redis daemon heartbeats, ARQ ZSET queue depth, `WorkerTelemetrySink` hooks & `render_prometheus_metrics()` for Phase 07, `--check-role` CLI probe), unauthenticated `GET /health/workers`, tenant-admin RLS-bound `GET /observability/jobs/summary`, and Compose `healthcheck` definitions. Verified across **1,197/1,197 backend tests (`78.78%` coverage)** and **7/7 Vitest files (20 tests)**.
 
 ---
 

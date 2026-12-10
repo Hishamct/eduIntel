@@ -20,6 +20,8 @@ from app.institutions.schemas import (
     InstitutionResponse,
     InstitutionStatusUpdate,
 )
+from app.jobs.crypto import encrypt_token_envelope
+from app.jobs.service import enqueue_job
 from app.users.dependencies import get_current_user, require_platform_admin
 from app.users.models import AdminProfile, User
 
@@ -178,7 +180,7 @@ async def onboard_institution(
     db.add(reset_token)
     await db.flush()
 
-    # 7. Deliver token through configured invitation email channel
+    # 7. Deliver token through configured invitation email channel; enqueue durable retry on transient failure
     delivery_outcome = send_institution_admin_invitation_email(
         raw_token=raw_token,
         recipient_email=admin_user.email,
@@ -187,6 +189,22 @@ async def onboard_institution(
     )
     email_delivered = delivery_outcome.get("status") == "sent"
     invitation_status = delivery_outcome.get("status", "failed")
+    if invitation_status == "failed":
+        envelope = encrypt_token_envelope(
+            {
+                "token": raw_token,
+                "recipient": admin_user.email,
+                "recipient_name": admin_user.name or "Administrator",
+                "institution_name": new_inst.name,
+            }
+        )
+        await enqueue_job(
+            db,
+            institution_id=new_inst.id,
+            job_type="email.send_admin_invitation",
+            payload={"envelope": envelope},
+            created_by_user_id=current_admin.id,
+        )
 
     return InstitutionOnboardResponse(
         institution_id=new_inst.id,

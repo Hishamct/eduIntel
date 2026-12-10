@@ -364,7 +364,7 @@ class TestMultiFactorTeacherAuthorization:
                 headers = make_auth_header(teacher_user)
                 with patch("app.reports.router.generate_and_send_report", new_callable=AsyncMock) as mock_agent:
                     mock_agent.return_value = mock_report_response
-                    resp = await client.post(f"/reports/parent-report/{student_user.id}", headers=headers)
+                    resp = await client.post(f"/reports/parent-report/{student_user.id}?sync=true", headers=headers)
                     assert resp.status_code == 200
                     mock_agent.assert_called_once_with(
                         student_id=str(student_user.id),
@@ -404,7 +404,7 @@ class TestMultiFactorTeacherAuthorization:
                 headers = make_auth_header(teacher_user)
                 with patch("app.reports.router.generate_and_send_report", new_callable=AsyncMock) as mock_agent:
                     mock_agent.return_value = mock_report_response
-                    resp = await client.post(f"/reports/parent-report/{student_user.id}", headers=headers)
+                    resp = await client.post(f"/reports/parent-report/{student_user.id}?sync=true", headers=headers)
                     assert resp.status_code == 200
                     mock_agent.assert_called_once()
         finally:
@@ -437,7 +437,7 @@ class TestMultiFactorTeacherAuthorization:
                 headers = make_auth_header(teacher_user)
                 with patch("app.reports.router.generate_and_send_report", new_callable=AsyncMock) as mock_agent:
                     mock_agent.return_value = mock_report_response
-                    resp = await client.post(f"/reports/parent-report/{student_user.id}", headers=headers)
+                    resp = await client.post(f"/reports/parent-report/{student_user.id}?sync=true", headers=headers)
                     assert resp.status_code == 200
                     mock_agent.assert_called_once()
         finally:
@@ -474,7 +474,7 @@ class TestAdminAuthorizationAndDeliveryIntegrity:
                 headers = make_auth_header(admin_user)
                 with patch("app.reports.router.generate_and_send_report", new_callable=AsyncMock) as mock_agent:
                     mock_agent.return_value = mock_report_response
-                    resp = await client.post(f"/reports/parent-report/{student_user.id}", headers=headers)
+                    resp = await client.post(f"/reports/parent-report/{student_user.id}?sync=true", headers=headers)
                     assert resp.status_code == 200
                     mock_agent.assert_called_once_with(
                         student_id=str(student_user.id),
@@ -573,7 +573,7 @@ class TestAdminAuthorizationAndDeliveryIntegrity:
                     side_effect=RuntimeError(internal_error_msg),
                 ):
                     with patch("app.reports.router.logger.error") as mock_logger:
-                        resp = await client.post(f"/reports/parent-report/{student_user.id}", headers=headers)
+                        resp = await client.post(f"/reports/parent-report/{student_user.id}?sync=true", headers=headers)
                         assert resp.status_code == 502
                         data = resp.json()
                         # Generic user-facing message

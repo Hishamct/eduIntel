@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.llm_client import LLMCallUsage
 from app.core.tenant import PILOT_INSTITUTION_UUID
+from app.jobs.models import BackgroundJob, JobAttempt, JobStatus
 from app.observability.models import AgentTraceLog, AuditLog, LLMUsageLog
 
 # Pricing constants — approximate, for reporting purposes only. The project
@@ -606,4 +607,236 @@ async def _get_groq_quota_status(
         "tokens_used_this_minute": tokens_this_minute,
         "tokens_per_minute_limit": GROQ_TPM_LIMIT,
         "tokens_per_minute_remaining": max(GROQ_TPM_LIMIT - tokens_this_minute, 0),
+    }
+
+
+def _round_ms(value: float | None) -> float | None:
+    return round(float(value), 2) if value is not None else None
+
+
+async def get_job_observability_summary(
+    db: AsyncSession,
+    *,
+    institution_id: uuid.UUID,
+    since_hours: int = 24,
+    dlq_limit: int = 10,
+) -> dict:
+    """
+    Tenant-scoped aggregate metrics for background jobs and attempts (Phase 6 Step 6.6).
+    Protected by caller RBAC (`require_role('admin')` + `require_tenant_role('admin')`)
+    and PostgreSQL RLS (`FORCE ROW LEVEL SECURITY` on `background_jobs` & `job_attempts`).
+    Never selects or returns encrypted/sensitive job payloads or user PII.
+    """
+    cutoff = datetime.now(UTC) - timedelta(hours=since_hours)
+
+    # 1. Live point-in-time queue depth by status for tenant
+    status_counts: dict[str, int] = {status.value: 0 for status in JobStatus}
+    status_rows = (
+        await db.execute(
+            select(BackgroundJob.status, func.count(BackgroundJob.id))
+            .where(BackgroundJob.institution_id == institution_id)
+            .group_by(BackgroundJob.status)
+        )
+    ).all()
+    for status_val, cnt in status_rows:
+        status_counts[str(status_val)] = int(cnt or 0)
+
+    active_backlog = sum(
+        status_counts[s]
+        for s in (
+            JobStatus.PENDING.value,
+            JobStatus.DISPATCHING.value,
+            JobStatus.QUEUED.value,
+            JobStatus.PROCESSING.value,
+            JobStatus.RETRYING.value,
+        )
+    )
+
+    # 2. Windowed throughput, success/failure rates, and average attempts
+    overview_stmt = select(
+        func.count(BackgroundJob.id),
+        func.coalesce(func.sum(case((BackgroundJob.status == JobStatus.COMPLETED.value, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((BackgroundJob.status == JobStatus.FAILED.value, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((BackgroundJob.status == JobStatus.RETRYING.value, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((BackgroundJob.status == JobStatus.CANCELLED.value, 1), else_=0)), 0),
+        func.avg(BackgroundJob.attempt_count),
+    ).where(
+        BackgroundJob.institution_id == institution_id,
+        BackgroundJob.created_at >= cutoff,
+    )
+    total_jobs, completed_cnt, failed_cnt, retrying_cnt, cancelled_cnt, avg_attempts = (
+        await db.execute(overview_stmt)
+    ).one()
+
+    completed_int = int(completed_cnt or 0)
+    failed_int = int(failed_cnt or 0)
+    terminal_total = completed_int + failed_int
+    success_rate = round(completed_int / terminal_total, 4) if terminal_total > 0 else None
+    failure_rate = round(failed_int / terminal_total, 4) if terminal_total > 0 else None
+
+    # 3. Windowed queue wait & dispatch lag latency (ms)
+    wait_expr = func.greatest(
+        0.0,
+        func.extract(
+            "epoch",
+            BackgroundJob.started_at - func.coalesce(BackgroundJob.queued_at, BackgroundJob.created_at),
+        )
+        * 1000.0,
+    )
+    wait_row = (
+        await db.execute(
+            select(
+                func.avg(wait_expr),
+                func.percentile_cont(0.95).within_group(wait_expr),
+                func.max(wait_expr),
+            ).where(
+                BackgroundJob.institution_id == institution_id,
+                BackgroundJob.created_at >= cutoff,
+                BackgroundJob.started_at.is_not(None),
+            )
+        )
+    ).one()
+
+    lag_expr = func.greatest(
+        0.0,
+        func.extract("epoch", BackgroundJob.queued_at - BackgroundJob.created_at) * 1000.0,
+    )
+    lag_row = (
+        await db.execute(
+            select(
+                func.avg(lag_expr),
+                func.percentile_cont(0.95).within_group(lag_expr),
+                func.max(lag_expr),
+            ).where(
+                BackgroundJob.institution_id == institution_id,
+                BackgroundJob.created_at >= cutoff,
+                BackgroundJob.queued_at.is_not(None),
+            )
+        )
+    ).one()
+
+    # 4. Windowed worker attempt execution duration (ms)
+    exec_row = (
+        await db.execute(
+            select(
+                func.avg(JobAttempt.execution_duration_ms),
+                func.percentile_cont(0.95).within_group(JobAttempt.execution_duration_ms),
+                func.max(JobAttempt.execution_duration_ms),
+            ).where(
+                JobAttempt.institution_id == institution_id,
+                JobAttempt.started_at >= cutoff,
+                JobAttempt.execution_duration_ms.is_not(None),
+            )
+        )
+    ).one()
+
+    # 5. Per-job-type rollup + average execution duration
+    type_rows = (
+        await db.execute(
+            select(
+                BackgroundJob.job_type,
+                func.count(BackgroundJob.id),
+                func.coalesce(func.sum(case((BackgroundJob.status == JobStatus.COMPLETED.value, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((BackgroundJob.status == JobStatus.FAILED.value, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((BackgroundJob.status == JobStatus.RETRYING.value, 1), else_=0)), 0),
+            )
+            .where(
+                BackgroundJob.institution_id == institution_id,
+                BackgroundJob.created_at >= cutoff,
+            )
+            .group_by(BackgroundJob.job_type)
+            .order_by(func.count(BackgroundJob.id).desc())
+        )
+    ).all()
+
+    exec_by_type_rows = (
+        await db.execute(
+            select(
+                BackgroundJob.job_type,
+                func.avg(JobAttempt.execution_duration_ms),
+            )
+            .join(BackgroundJob, BackgroundJob.id == JobAttempt.job_id)
+            .where(
+                JobAttempt.institution_id == institution_id,
+                JobAttempt.started_at >= cutoff,
+                JobAttempt.execution_duration_ms.is_not(None),
+            )
+            .group_by(BackgroundJob.job_type)
+        )
+    ).all()
+    exec_avg_map = {str(jt): _round_ms(avg_ms) for jt, avg_ms in exec_by_type_rows}
+
+    by_job_type = [
+        {
+            "job_type": str(jt),
+            "total_jobs": int(cnt or 0),
+            "completed_count": int(comp or 0),
+            "failed_count": int(fail or 0),
+            "retrying_count": int(ret or 0),
+            "avg_execution_ms": exec_avg_map.get(str(jt)),
+        }
+        for jt, cnt, comp, fail, ret in type_rows
+    ]
+
+    # 6. Sanitized DLQ snapshot (terminal FAILED jobs, excluding payload & user PII)
+    dlq_rows = (
+        await db.execute(
+            select(
+                BackgroundJob.id,
+                BackgroundJob.job_type,
+                BackgroundJob.attempt_count,
+                BackgroundJob.max_attempts,
+                BackgroundJob.error_summary,
+                BackgroundJob.failed_at,
+                BackgroundJob.created_at,
+            )
+            .where(
+                BackgroundJob.institution_id == institution_id,
+                BackgroundJob.status == JobStatus.FAILED.value,
+            )
+            .order_by(BackgroundJob.failed_at.desc().nullslast(), BackgroundJob.created_at.desc())
+            .limit(dlq_limit)
+        )
+    ).all()
+
+    return {
+        "since_hours": since_hours,
+        "active_backlog": active_backlog,
+        "status_counts": status_counts,
+        "total_jobs_in_window": int(total_jobs or 0),
+        "completed_count": completed_int,
+        "failed_count": failed_int,
+        "retrying_count": int(retrying_cnt or 0),
+        "cancelled_count": int(cancelled_cnt or 0),
+        "success_rate": success_rate,
+        "failure_rate": failure_rate,
+        "avg_attempts_per_job": round(float(avg_attempts), 2) if avg_attempts is not None else None,
+        "queue_wait_ms": {
+            "avg_ms": _round_ms(wait_row[0]),
+            "p95_ms": _round_ms(wait_row[1]),
+            "max_ms": _round_ms(wait_row[2]),
+        },
+        "dispatch_lag_ms": {
+            "avg_ms": _round_ms(lag_row[0]),
+            "p95_ms": _round_ms(lag_row[1]),
+            "max_ms": _round_ms(lag_row[2]),
+        },
+        "execution_duration_ms": {
+            "avg_ms": _round_ms(exec_row[0]),
+            "p95_ms": _round_ms(exec_row[1]),
+            "max_ms": _round_ms(exec_row[2]),
+        },
+        "by_job_type": by_job_type,
+        "recent_dlq": [
+            {
+                "id": row.id,
+                "job_type": str(row.job_type),
+                "attempt_count": int(row.attempt_count),
+                "max_attempts": int(row.max_attempts),
+                "error_summary": row.error_summary,
+                "failed_at": row.failed_at,
+                "created_at": row.created_at,
+            }
+            for row in dlq_rows
+        ],
     }

@@ -1,7 +1,8 @@
 import datetime
 import uuid
 
-from sqlalchemy import Date, ForeignKey, Index, Numeric, String, Text
+from sqlalchemy import Date, DateTime, ForeignKey, Index, Numeric, String, Text, text
+from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -50,6 +51,23 @@ class StudyMaterial(Base, TimestampMixin):
     extraction_method: Mapped[str | None] = mapped_column(
         String, nullable=True
     )  # "ocr" or "pdf_text"
+    ingestion_status: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        server_default=text("'PENDING'"),
+        default="PENDING",
+    )
+    ingestion_job_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("background_jobs.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    ingestion_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ingested_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
 
     teacher: Mapped["User"] = relationship()
 

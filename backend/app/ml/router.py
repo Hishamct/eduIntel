@@ -6,7 +6,7 @@ import re
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +19,7 @@ from app.core.llm_provider import (
     ProviderQuotaExhaustedError,
     ProviderTransientError,
 )
+from app.core.rate_limiter import ai_query_limiter
 from app.core.tenant import (
     TenantContext,
     get_tenant_db,
@@ -457,7 +458,14 @@ async def generate_worksheet(
     student_context: str | None = None,
     tenant: TenantContext = Depends(require_tenant_role("teacher", "admin")),
     db: AsyncSession = Depends(get_tenant_db),
+    request: Request = None,
 ):
+    if request is not None:
+        await ai_query_limiter.enforce(
+            request,
+            institution_id=tenant.institution_id,
+            actor_id=tenant.user_id,
+        )
     captured_usage: LLMCallUsage | None = None
     pdf_bytes: bytes | None = None
     request_timed_out_or_cancelled = False

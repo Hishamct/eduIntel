@@ -1,6 +1,6 @@
 # EduIntel AI — Feature Status Matrix
 
-This matrix provides an exhaustive, source-verified audit of all capabilities across EduIntel AI's **17 backend modules** and **23 frontend views** on branch `develop/production-readiness`.
+This matrix provides an exhaustive, source-verified audit of all capabilities across EduIntel AI's **18 backend modules** and **23 frontend views** on branch `develop/production-readiness`.
 
 ---
 
@@ -15,7 +15,7 @@ This matrix provides an exhaustive, source-verified audit of all capabilities ac
 
 ---
 
-## 1. Backend Modules Matrix (17 Modules)
+## 1. Backend Modules Matrix (18 Modules)
 
 ### Shared Tier
 
@@ -25,6 +25,7 @@ This matrix provides an exhaustive, source-verified audit of all capabilities ac
 | **`core`** | Global Application Settings | 🟢 Implemented | [`backend/app/core/config.py`](file:///home/dell/projects/eduIntel/backend/app/core/config.py) | Pydantic `BaseSettings` reading environment variables. |
 | **`core`** | Base Timestamp Models & Mixins | 🟢 Implemented | [`backend/app/core/models.py`](file:///home/dell/projects/eduIntel/backend/app/core/models.py) | Provides `id`, `created_at`, `updated_at`. |
 | **`core`** | Unified LLM Client with Fallback | 🟢 Implemented | [`backend/app/core/llm_client.py`](file:///home/dell/projects/eduIntel/backend/app/core/llm_client.py) | Primary Gemini (`gemini-3.6-flash`), fallback Groq (`openai/gpt-oss-120b`). |
+| **`core`** | Operational Redis, Rate Limiting & Circuit Breakers | 🟢 Implemented | [`backend/app/core/redis.py`](file:///home/dell/projects/eduIntel/backend/app/core/redis.py) | `RedisManager`, `DistributedRateLimiter`, `CoordinationMetrics`, `resilience.py` circuit breakers (`gemini_llm`, `groq_llm`, `gemini_embeddings`, `smtp_delivery`). |
 | **`auth`** | User Registration (`/api/auth/signup`) | 🟢 Implemented | [`backend/app/auth/router.py`](file:///home/dell/projects/eduIntel/backend/app/auth/router.py) | Validates unique email, hashes password with passlib/bcrypt; public signup disabled (SEC-02). |
 | **`auth`** | User Login & JWT Issuance (`/api/auth/login`) | 🟢 Implemented | [`backend/app/auth/router.py`](file:///home/dell/projects/eduIntel/backend/app/auth/router.py) | Issues signed HS256 JWT access token and HttpOnly cookie (SEC-10). |
 | **`auth`** | Password Reset Token Lifecycle | 🟢 Implemented | [`backend/app/auth/router.py`](file:///home/dell/projects/eduIntel/backend/app/auth/router.py) | Tokens stored in `password_reset_tokens` table with SHA-256 hash and expiry. |
@@ -45,7 +46,7 @@ This matrix provides an exhaustive, source-verified audit of all capabilities ac
 | **`teacher`** | Teacher Dashboard Summary (`/api/teacher/dashboard`) | 🟢 Implemented | [`backend/app/teacher/router.py`](file:///home/dell/projects/eduIntel/backend/app/teacher/router.py) | Metrics on active assignments, pending grading count, class averages. |
 | **`teacher`** | Assignment Creation (`/api/teacher/assignments`) | 🟢 Implemented | [`backend/app/teacher/router.py`](file:///home/dell/projects/eduIntel/backend/app/teacher/router.py) | Sets due date, subject, title, instructions, max marks. |
 | **`teacher`** | Homework Grading & OCR Review (`/api/teacher/grading`) | 🟢 Implemented | [`backend/app/teacher/router.py`](file:///home/dell/projects/eduIntel/backend/app/teacher/router.py) | Updates marks, teacher feedback, and views OCR extracted text. |
-| **`teacher`** | Study Material Upload & Indexing (`/api/teacher/materials`) | 🟡 Partially Implemented | [`backend/app/teacher/router.py`](file:///home/dell/projects/eduIntel/backend/app/teacher/router.py) | File uploaded and saved; vector indexing in ChromaDB is synchronous. |
+| **`teacher`** | Study Material Upload & Indexing (`/api/teacher/materials`) | 🟢 Implemented | [`backend/app/teacher/router.py`](file:///home/dell/projects/eduIntel/backend/app/teacher/router.py) | File saved atomically alongside transactional outbox job (`rag.ingest_study_material`); OCR & vector indexing execute asynchronously in worker daemon. |
 | **`teacher`** | Exam Result Entry (`/api/teacher/exams`) | 🟢 Implemented | [`backend/app/teacher/router.py`](file:///home/dell/projects/eduIntel/backend/app/teacher/router.py) | Bulk or single entry of student exam marks and total marks. |
 | **`teacher`** | Flagged / At-Risk Student View (`/api/teacher/flagged`) | 🟢 Implemented | [`backend/app/teacher/router.py`](file:///home/dell/projects/eduIntel/backend/app/teacher/router.py) | Displays students flagged by the ML diagnostic pipeline. |
 | **`admin`** | Timetable Scheduling (`/api/admin/timetable`) | 🟢 Implemented | [`backend/app/admin/router.py`](file:///home/dell/projects/eduIntel/backend/app/admin/router.py) | CRUD for subject, teacher, day of week, start/end time, room. |
@@ -73,7 +74,8 @@ This matrix provides an exhaustive, source-verified audit of all capabilities ac
 | **`agents`** | LangGraph Portal Help Assistant | 🟢 Implemented | [`backend/app/agents/portal_assistant.py`](file:///home/dell/projects/eduIntel/backend/app/agents/portal_assistant.py) | Directs users to relevant system documentation and workflows. |
 | **`mcp`** | FastMCP Protocol Server | 🟢 Implemented | [`backend/app/mcp/server.py`](file:///home/dell/projects/eduIntel/backend/app/mcp/server.py) | Exposes `get_student_data` and `send_email` via stdio protocol. |
 | **`reports`** | Parent Report Narrative Generator | 🟢 Implemented | [`backend/app/reports/parent_report_agent.py`](file:///home/dell/projects/eduIntel/backend/app/reports/parent_report_agent.py) | Synthesizes academic and attendance telemetry into narrative text. |
-| **`reports`** | SMTP Email Dispatch | 🟡 Partially Implemented | [`backend/app/reports/parent_report_agent.py`](file:///home/dell/projects/eduIntel/backend/app/reports/parent_report_agent.py) | Functional via SMTP settings; runs synchronously in HTTP handler. |
+| **`reports`** | Async Queue & SMTP Dispatch | 🟢 Implemented | [`backend/app/reports/jobs.py`](file:///home/dell/projects/eduIntel/backend/app/reports/jobs.py) | Enqueues async `202 Accepted` background jobs (`reports.generate_and_email_parent_report`) with hardened SMTP TLS & circuit-breaker protection. |
+| **`jobs`** | Transactional Outbox, Daemons & Observability | 🟢 Implemented | [`backend/app/jobs/`](file:///home/dell/projects/eduIntel/backend/app/jobs/) | `OutboxDispatcher`, ARQ `Worker`, `JobReaper`, AES-256-GCM email crypto (`crypto.py`), tenant `/jobs/{job_id}` routes, and `telemetry.py` probes/hooks. |
 
 ### Cross-Cutting Tier
 
@@ -83,7 +85,7 @@ This matrix provides an exhaustive, source-verified audit of all capabilities ac
 | **`guardrails`**| Prompt Injection Defense | 🟢 Implemented | [`backend/app/guardrails/prompt_injection.py`](file:///home/dell/projects/eduIntel/backend/app/guardrails/prompt_injection.py) | Regex heuristics detecting system prompt override attempts. |
 | **`guardrails`**| Socratic Anti-Cheating Interceptor | 🟢 Implemented | [`backend/app/guardrails/anti_cheating.py`](file:///home/dell/projects/eduIntel/backend/app/guardrails/anti_cheating.py) | Flags direct-solution prompts (`was_socratic_redirected = True`). |
 | **`observability`**| LLM Token & INR Cost Tracking | 🟢 Implemented | [`backend/app/observability/service.py`](file:///home/dell/projects/eduIntel/backend/app/observability/service.py) | Calculates input/output tokens and expenditure in ₹ per request. |
-| **`observability`**| Agent Execution Trace Logging | 🟢 Implemented | [`backend/app/observability/tracing.py`](file:///home/dell/projects/eduIntel/backend/app/observability/tracing.py) | Captures graph nodes, tool calls, and latency in `agent_trace_logs`. |
+| **`observability`**| Agent Execution Trace & Worker Job Telemetry | 🟢 Implemented | [`backend/app/observability/router.py`](file:///home/dell/projects/eduIntel/backend/app/observability/router.py) | Captures LangGraph node traces (`tracing.py`) and RLS-scoped background job latency/throughput/DLQ summaries (`/observability/jobs/summary`). |
 | **`gateway`** | External API / MCP Reverse Proxy Gateway | 🔵 Planned | [`backend/app/gateway/`](file:///home/dell/projects/eduIntel/backend/app/gateway/) | Boundary reserved for API rate limiting, Kong/Envoy, or third-party webhooks. |
 
 ---
@@ -150,7 +152,7 @@ This matrix provides an exhaustive, source-verified audit of all capabilities ac
 | Component | Identified Limitation | Operational Impact | Scheduled Remediation |
 |---|---|---|:---:|
 | **Multi-Tenancy** | Schema lacks `institution_id` foreign key isolation. | All records belong to a single institution; cross-tenant leakage if shared. | 🟢 **Remediated** (Phase 2 Stages 1–5 & SEC-01–05) |
-| **Async Queues** | SMTP email dispatch, OCR extraction, and ChromaDB vector embeddings run synchronously in the HTTP request. | Slow request latency (2–8 seconds) during PDF uploads and email dispatch. | **Phase 6** (Background Tasks & Resilience) |
+| **Async Queues** | SMTP email dispatch, OCR extraction, and ChromaDB vector embeddings originally ran synchronously in the HTTP request. | Slow request latency (2–8 seconds) during PDF uploads and email dispatch. | 🟢 **Remediated** (Phase 6 Steps 6.1–6.6) |
 | **Duplicate Models** | `User` SQLAlchemy model is declared in both `auth.models` and `users.models`. | Architectural duplication; potential Alembic drift if not unified. | **Phase 3** (Database Optimization) |
 | **Missing DB Enums** | Alembic migration references custom enum types, but models fall back to string representations in certain tables. | Schema inconsistency between clean migration and fallback DDL. | **Phase 3** (Database Optimization) |
 | **Frontend Styling** | Legacy documentation claimed TailwindCSS, but UI uses custom CSS variables in `ui.css`. | Misleading documentation resolved; UI styling standard maintained. | **Phase 1** (Documentation Foundation) |

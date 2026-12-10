@@ -19,6 +19,7 @@ from app.admin import models as admin_models  # noqa: F401
 from app.observability import models as observability_models  # noqa: F401
 from app.announcements import models as announcement_models  # noqa: F401
 from app.agents import models as agents_models  # noqa: F401
+from app.jobs import models as jobs_models  # noqa: F401
 target_metadata = Base.metadata
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

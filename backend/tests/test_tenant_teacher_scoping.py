@@ -372,26 +372,22 @@ class TestTeacherStudyMaterialScoping:
     """Verifies that study materials are persisted and ingested into RAG with canonical tenant UUID."""
 
     @pytest.mark.asyncio
-    async def test_save_study_material_sets_institution_id_and_calls_rag_with_uuid_string(self):
-        """save_study_material must persist institution_id and invoke ingest_study_material with canonical UUID."""
+    async def test_save_study_material_sets_institution_id_and_enqueues_async_rag(self):
+        """save_study_material must persist institution_id, sanitize filename, and enqueue rag.ingest_study_material."""
         mock_db, added = create_mock_session()
         teacher_id = uuid.uuid4()
+        enqueued_job = MagicMock()
+        enqueued_job.id = uuid.uuid4()
 
         mock_file = MagicMock()
-        mock_file.filename = "notes.pdf"
+        mock_file.filename = "../../subdir/notes.pdf"
         mock_file.content_type = "application/pdf"
         mock_file.read = AsyncMock(return_value=b"%PDF-1.4 sample content")
 
         with (
-            patch("app.teacher.service.ocr_service.extract_text_from_pdf") as mock_pdf_extract,
-            patch("app.teacher.service.ingest_study_material") as mock_ingest,
+            patch("app.teacher.service.enqueue_job", new=AsyncMock(return_value=enqueued_job)) as mock_enqueue,
             patch("aiofiles.open", return_value=AsyncMock()) as mock_aiofile,
         ):
-            mock_pdf_extract.return_value = {
-                "extracted_text": "Sample lecture notes on thermodynamics.",
-                "confidence": 0.99,
-            }
-            # Mock async file context manager
             mock_aiofile.return_value.__aenter__.return_value = AsyncMock()
 
             material = await save_study_material(
@@ -406,14 +402,17 @@ class TestTeacherStudyMaterialScoping:
 
             assert material.institution_id == TENANT_ALPHA
             assert material.teacher_id == teacher_id
-            assert material.extracted_text == "Sample lecture notes on thermodynamics."
-            assert mock_db.commit.await_count >= 1 or mock_db.flush.await_count >= 1
+            assert material.original_filename == "notes.pdf"
+            assert material.ingestion_status == "QUEUED"
+            assert material.ingestion_job_id == enqueued_job.id
+            assert mock_db.commit.await_count >= 1
 
-            # Verify RAG ingestion was called with canonical UUID string
-            mock_ingest.assert_called_once()
-            _, kwargs = mock_ingest.call_args
-            assert kwargs["institution_id"] == str(TENANT_ALPHA)
-            assert kwargs["title"] == "Thermo Notes"
+            mock_enqueue.assert_awaited_once()
+            _, kwargs = mock_enqueue.call_args
+            assert kwargs["institution_id"] == TENANT_ALPHA
+            assert kwargs["job_type"] == "rag.ingest_study_material"
+            assert kwargs["payload"]["material_id"] == str(material.id)
+            assert kwargs["idempotency_key"] == f"rag_ingest:{material.id}"
 
     @pytest.mark.asyncio
     async def test_list_study_materials_filters_by_institution_id(self):

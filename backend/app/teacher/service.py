@@ -1,4 +1,3 @@
-import asyncio
 import logging
 import os
 import uuid
@@ -9,14 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.core.config import settings
-from app.observability.quota import (
-    MeteredRequestContext,
-    get_current_metered_context,
-    metered_execution_context,
-)
-from app.ocr import service as ocr_service
-from app.rag.service import ingest_study_material
+from app.jobs.service import enqueue_job
 from app.student.models import HomeworkSubmission
 from app.teacher.models import Assignment, StudyMaterial
 from app.teacher.schemas import TeacherHomeworkSubmissionRead
@@ -180,83 +172,67 @@ async def save_study_material(
 ) -> StudyMaterial:
     os.makedirs(STUDY_MATERIAL_UPLOAD_DIR, exist_ok=True)
 
+    material_id = uuid.uuid4()
     file_id = uuid.uuid4()
-    safe_filename = f"{file_id}_{file.filename}"
+    clean_original_name = os.path.basename(file.filename or "upload") or "upload"
+    safe_filename = f"{file_id}_{clean_original_name}"
     file_path = os.path.join(STUDY_MATERIAL_UPLOAD_DIR, safe_filename)
 
     contents = await file.read()
     async with aiofiles.open(file_path, "wb") as out_file:
         await out_file.write(contents)
 
-    extracted_text = None
-    extraction_method = None
-
-    if file.content_type in {"image/jpeg", "image/png", "image/jpg", "image/webp"}:
-        try:
-            result = ocr_service.extract_text(contents)
-            extracted_text = result["extracted_text"]
-            extraction_method = "ocr"
-        except HTTPException as e:
-            logger.warning(f"OCR failed for study material upload: {e.detail}")
-
-    elif file.content_type == "application/pdf":
-        try:
-            result = ocr_service.extract_text_from_pdf(contents)
-            extracted_text = result["extracted_text"]
-            extraction_method = "pdf_text"
-        except HTTPException as e:
-            logger.warning(f"PDF extraction failed for study material upload: {e.detail}")
-
     material = StudyMaterial(
+        id=material_id,
         institution_id=institution_id,
         teacher_id=teacher_id,
         subject=subject,
         title=title,
         description=description,
         file_path=file_path,
-        original_filename=file.filename,
-        extracted_text=extracted_text,
-        extraction_method=extraction_method,
+        original_filename=clean_original_name,
+        extracted_text=None,
+        extraction_method=None,
+        ingestion_status="QUEUED",
     )
 
     db.add(material)
-    await db.commit()
+    await db.flush()
+
+    job = await enqueue_job(
+        db,
+        institution_id=institution_id,
+        job_type="rag.ingest_study_material",
+        payload={
+            "material_id": str(material_id),
+            "content_type": file.content_type,
+        },
+        idempotency_key=f"rag_ingest:{material_id}",
+        created_by_user_id=teacher_id,
+    )
+    material.ingestion_job_id = job.id
+
+    await db.flush()
     await db.refresh(material)
+    await db.commit()
 
-    if extracted_text:
-        metered_ctx = None
-        if settings.ENABLE_TENANT_AI_QUOTAS or get_current_metered_context() is not None:
-            metered_ctx = MeteredRequestContext(
-                institution_id=institution_id,
-                user_id=teacher_id,
-                endpoint="teacher/study-material/upload",
-                usage_category="ingestion_embeddings",
-                idempotency_key=f"ingest:{material.id}",
-            )
+    return material
 
-        def _run_ingest():
-            if metered_ctx is not None:
-                with metered_execution_context(metered_ctx):
-                    return ingest_study_material(
-                        material_id=str(material.id),
-                        subject=material.subject,
-                        title=material.title,
-                        extracted_text=extracted_text,
-                        institution_id=str(institution_id),
-                    )
-            return ingest_study_material(
-                material_id=str(material.id),
-                subject=material.subject,
-                title=material.title,
-                extracted_text=extracted_text,
-                institution_id=str(institution_id),
-            )
 
-        try:
-            await asyncio.to_thread(_run_ingest)
-        except Exception as e:
-            logger.warning(f"RAG ingestion failed for study material {material.id}: {e}")
-
+async def get_study_material(
+    db: AsyncSession,
+    institution_id: uuid.UUID,
+    material_id: uuid.UUID,
+) -> StudyMaterial:
+    result = await db.execute(
+        select(StudyMaterial).where(
+            StudyMaterial.id == material_id,
+            StudyMaterial.institution_id == institution_id,
+        )
+    )
+    material = result.scalar_one_or_none()
+    if material is None:
+        raise HTTPException(status_code=404, detail="Study material not found")
     return material
 
 

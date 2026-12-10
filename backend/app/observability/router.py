@@ -2,9 +2,11 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.tenant import TenantContext, get_tenant_db, require_tenant_role
+from app.observability.schemas import JobObservabilitySummaryResponse
 from app.observability.service import (
     get_agent_trace_detail,
     get_agent_trace_summary,
+    get_job_observability_summary,
     get_llm_usage_summary,
 )
 from app.users.dependencies import require_role
@@ -76,3 +78,23 @@ async def agent_trace_detail(
             trace_id=trace_id,
         ),
     }
+
+
+@router.get("/jobs/summary", response_model=JobObservabilitySummaryResponse)
+async def background_jobs_summary(
+    since_hours: int = Query(default=24, ge=1, le=720, description="Lookback window in hours (1–720)."),
+    dlq_limit: int = Query(default=10, ge=1, le=50, description="Maximum recent DLQ entries to return."),
+    current_user: User = Depends(require_role("admin")),
+    tenant: TenantContext = Depends(require_tenant_role("admin")),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    """
+    Background worker queue depth, latency percentiles, reliability rates,
+    and sanitized dead-letter summary strictly scoped to the caller's institution.
+    """
+    return await get_job_observability_summary(
+        db=db,
+        institution_id=tenant.institution_id,
+        since_hours=since_hours,
+        dlq_limit=dlq_limit,
+    )

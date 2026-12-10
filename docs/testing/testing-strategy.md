@@ -118,6 +118,18 @@ The test suite in [`backend/tests/`](file:///home/dell/projects/eduIntel/backend
     - `test_finops_risk_reserve_and_concurrency.py` (16 tests): 10% risk reserve buffer and daily category limits.
     - `test_finops_reporting_and_apis.py` (22 tests): Tenant and platform admin FinOps REST APIs.
 
+### 3.7. Phase 6 Background Jobs, Coordination & Resilience Suites (10 Modules — 1,197 Total Backend Tests)
+- **Core Redis, Coordination & Resilience**:
+  - `tests/core/test_redis.py` (31 tests): Connection lifecycle, health probe masking, fail-soft recovery, namespacing, and live Redis integration.
+  - `tests/core/test_distributed_coordination.py` & `tests/core/test_coordination_redis_live.py`: Distributed sliding-window rate limiters, multi-worker 10-stream institution cap with Lua leases, single-shard locks, and HTTP SSE streaming.
+  - `tests/core/test_external_service_resilience.py` (14 tests): Error classification, jittered backoff, circuit breakers (`gemini_llm`, `groq_llm`, `gemini_embeddings`, `smtp_delivery`), and zero-`UNKNOWN_USAGE` failover.
+- **Background Job Engine, Async Workloads & Worker Observability**:
+  - `tests/jobs/test_jobs_unit.py` (16 tests) & `tests/jobs/test_jobs_pg_concurrency_and_privileges.py` (9 tests): Outbox dispatcher, worker leases, reaper sweeps, live PostgreSQL 16 concurrency Scenarios A–H, catalog ACLs, and daemon role isolation.
+  - `tests/jobs/test_phase_6_3_workloads.py` (12 tests) & `tests/jobs/test_phase_6_3_pg_integration.py` (4 tests): Decoupled RAG ingestion, HKDF+AES-256-GCM encrypted email envelopes & scrubbing, async `202` parent reports, and multi-role PG16 pipeline.
+  - `tests/jobs/test_worker_observability.py` (9 tests) & `tests/jobs/test_worker_observability_live.py` (1 test): Histogram buckets, `WorkerTelemetrySink` hooks, fail-soft `JobReaper` recovery during Redis outages, `/health/workers` (`200`/`503`), CLI `--check-role`, and live RLS-scoped `/observability/jobs/summary`.
+
+*Verified Post-Phase 6 Baseline (December 10, 2026)*: **1,197/1,197 backend pytest tests passing (`78.78%` coverage, `ALLOW_UNMETERED_AI_TEST_BYPASS=true` matching `.github/workflows/ci.yml`)**, **0 Ruff errors**, **0 High/Medium Bandit SAST findings**.
+
 ---
 
 ## 4. Coverage Baseline & CI Ratchet Configuration (Step 5)
@@ -155,7 +167,7 @@ A comprehensive frontend testing suite protects user-facing portals, authenticat
 - **Testing Utilities**: React Testing Library (`@testing-library/react`), `@testing-library/jest-dom`.
 - **Command**: `cd frontend && npm test`
 
-### 5.1. Vitest Test Suites (6 Modules — 19 Tests)
+### 5.1. Vitest Test Suites (7 Modules — 20 Tests)
 1. **`tests/session_expiry.test.jsx`** (3 tests, Step 7):
    - Verifies that HTTP 401 responses on any protected endpoint purge `sessionStorage` (`is_authenticated`, `user_role`, `is_platform_admin`) and `localStorage` (`access_token`, `demo_mode`).
    - Verifies automatic redirection to `/login` via `window.location.href`.
@@ -181,6 +193,8 @@ A comprehensive frontend testing suite protects user-facing portals, authenticat
    - Verifies input validation on the institution onboarding modal (name, slug, email format).
    - Verifies single-use activation token presentation dialog and copy-to-clipboard behavior without storing raw tokens in storage.
    - Verifies confirmation modals for institution suspension and reactivation.
+7. **`tests/study_materials_async.test.jsx`** (1 test):
+   - Verifies queued/indexed ingestion status badges and polling behavior in `StudyMaterials.jsx` until background RAG ingestion settles.
 
 ### 5.2. Node.js Security Test Suite (1 Module — 8 Tests)
 - **`frontend/tests/test_sec11_demo_mode_remediation.js`**: Native Node.js test runner (`node --test`).

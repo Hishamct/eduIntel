@@ -18,16 +18,20 @@ from typing import Any
 from app.core.database import AsyncSessionLocal
 from app.core.llm_client import LLMCallUsage
 from app.core.llm_provider import (
+    CircuitBreakerOpenError,
     LLMConfig,
     LLMProviderRegistry,
+    ProviderPermanentError,
     ProviderQuotaExhaustedError,
     ProviderTransientError,
     ToolCall,
     ToolDecisionError,
+    is_permanent_error,
     is_rate_limit_error,
     is_transient_error,
     sanitize_prompt_for_provider,
 )
+from app.core.resilience import get_circuit_breaker
 from app.guardrails.engine import default_guardrails_engine
 from app.observability.quota.context import MeteredRequestContext
 from app.observability.quota.engine import TenantQuotaEngine
@@ -181,6 +185,9 @@ class MeteredAIService:
         # ---------------------------------------------------------------------
         # STEP 4: External Provider Inference (Primary: Gemini)
         # ---------------------------------------------------------------------
+        gemini_breaker = get_circuit_breaker("gemini_llm")
+        await gemini_breaker.sync_from_redis()
+
         start_time = time.monotonic()
         primary_success = False
         primary_response_text: str = ""
@@ -195,20 +202,33 @@ class MeteredAIService:
                 cfg,
             )
             primary_success = True
+        except CircuitBreakerOpenError as cbe:
+            attempt1_error = cbe
         except (ProviderQuotaExhaustedError, ProviderTransientError) as pe:
             attempt1_error = pe
+            await gemini_breaker.push_to_redis()
+        except ProviderPermanentError as perm_err:
+            latency_ms = int((time.monotonic() - start_time) * 1000)
+            await self._handle_attempt_failure(
+                res_snapshot=res_snapshot,
+                attempt_snap=attempt1_snap,
+                error=perm_err,
+                latency_ms=latency_ms,
+                is_uncertain=False,
+            )
+            raise
         except Exception as e:
             if is_rate_limit_error(e) or is_transient_error(e):
                 attempt1_error = e
             else:
-                # Unexpected failure: record attempt and re-raise
+                # Unexpected/permanent failure: record attempt and re-raise
                 latency_ms = int((time.monotonic() - start_time) * 1000)
                 await self._handle_attempt_failure(
                     res_snapshot=res_snapshot,
                     attempt_snap=attempt1_snap,
                     error=e,
                     latency_ms=latency_ms,
-                    is_uncertain=True,
+                    is_uncertain=not is_permanent_error(e),
                 )
                 raise
 
@@ -228,8 +248,10 @@ class MeteredAIService:
                 latency_ms=latency1_ms,
             )
 
-        # Primary failed with 429 or transient error: record Attempt 1 before fallback
-        is_uncertain = not is_rate_limit_error(attempt1_error)
+        # Primary failed: circuit short-circuit & confirmed 429 hold zero uncertain exposure
+        is_uncertain = not (
+            isinstance(attempt1_error, CircuitBreakerOpenError) or is_rate_limit_error(attempt1_error)
+        )
         res_snapshot, attempt1_snap = await self._record_attempt_non_success(
             res_snapshot=res_snapshot,
             attempt_snap=attempt1_snap,
@@ -237,6 +259,10 @@ class MeteredAIService:
             latency_ms=latency1_ms,
             is_uncertain=is_uncertain,
         )
+
+        # Sync Groq breaker state prior to fallback dispatch
+        groq_breaker = get_circuit_breaker("groq_llm")
+        await groq_breaker.sync_from_redis()
 
         # ---------------------------------------------------------------------
         # STEP 7: Dispatch Fallback Attempt 2 (Groq) (Tx 2A)
@@ -344,6 +370,11 @@ class MeteredAIService:
         # ---------------------------------------------------------------------
         # STEP 4: External Provider Inference (Gemini Embeddings)
         # ---------------------------------------------------------------------
+        from app.rag.client import embed_contents_with_resilience
+
+        embed_breaker = get_circuit_breaker("gemini_embeddings")
+        await embed_breaker.sync_from_redis()
+
         start_time = time.monotonic()
         raw_embeddings: list[list[float]] = []
 
@@ -355,22 +386,24 @@ class MeteredAIService:
                 from app.core.config import settings
 
                 client = genai.Client(api_key=settings.GEMINI_API_KEY)
-            resp = client.models.embed_content(
-                model=model,
-                contents=texts,
-            )
-            return [e.values for e in resp.embeddings]
+            return embed_contents_with_resilience(client, model=model, contents=texts)
 
         try:
             raw_embeddings = await asyncio.to_thread(_call_gemini_embed)
         except Exception as e:
+            await embed_breaker.push_to_redis()
             latency_ms = int((time.monotonic() - start_time) * 1000)
+            is_uncertain = not (
+                isinstance(e, (CircuitBreakerOpenError, ProviderQuotaExhaustedError, ProviderPermanentError))
+                or is_rate_limit_error(e)
+                or is_permanent_error(e)
+            )
             await self._handle_attempt_failure(
                 res_snapshot=res_snapshot,
                 attempt_snap=attempt1_snap,
                 error=e,
                 latency_ms=latency_ms,
-                is_uncertain=True,
+                is_uncertain=is_uncertain,
             )
             raise
 
@@ -482,6 +515,9 @@ class MeteredAIService:
         res_snapshot, attempt1_snap = await self.engine.begin_provider_dispatch(attempt1_req)
 
         # ZERO DATABASE CONNECTION HELD DURING INFERENCE!
+        gemini_breaker = get_circuit_breaker("gemini_llm")
+        await gemini_breaker.sync_from_redis()
+
         start_time = time.monotonic()
         primary_success = False
         tool_calls_result: list[ToolCall] = []
@@ -496,8 +532,21 @@ class MeteredAIService:
                 cfg,
             )
             primary_success = True
+        except CircuitBreakerOpenError as cbe:
+            attempt1_error = cbe
         except (ProviderQuotaExhaustedError, ProviderTransientError, ToolDecisionError) as pe:
             attempt1_error = pe
+            await gemini_breaker.push_to_redis()
+        except ProviderPermanentError as perm_err:
+            latency_ms = int((time.monotonic() - start_time) * 1000)
+            await self._handle_attempt_failure(
+                res_snapshot=res_snapshot,
+                attempt_snap=attempt1_snap,
+                error=perm_err,
+                latency_ms=latency_ms,
+                is_uncertain=False,
+            )
+            raise
         except Exception as e:
             if is_rate_limit_error(e) or is_transient_error(e):
                 attempt1_error = e
@@ -508,7 +557,7 @@ class MeteredAIService:
                     attempt_snap=attempt1_snap,
                     error=e,
                     latency_ms=latency_ms,
-                    is_uncertain=True,
+                    is_uncertain=not is_permanent_error(e),
                 )
                 raise
 
@@ -528,8 +577,10 @@ class MeteredAIService:
                 latency_ms=latency1_ms,
             )
 
-        # Primary failed: record Attempt 1 before fallback
-        is_uncertain = not is_rate_limit_error(attempt1_error)
+        # Primary failed: circuit short-circuits & confirmed 429 hold zero uncertain exposure
+        is_uncertain = not (
+            isinstance(attempt1_error, CircuitBreakerOpenError) or is_rate_limit_error(attempt1_error)
+        )
         res_snapshot, attempt1_snap = await self._record_attempt_non_success(
             res_snapshot=res_snapshot,
             attempt_snap=attempt1_snap,
@@ -537,6 +588,8 @@ class MeteredAIService:
             latency_ms=latency1_ms,
             is_uncertain=is_uncertain,
         )
+
+        await get_circuit_breaker("groq_llm").sync_from_redis()
 
         # Fallback to Groq for tool decision
         fallback_model = getattr(self.provider_registry.fallback, "model", "openai/gpt-oss-120b")
@@ -699,7 +752,7 @@ class MeteredAIService:
     ) -> tuple[ReservationSnapshot, AttemptSnapshot]:
         """Records a failed or uncertain provider attempt prior to fallback."""
         status = "TIMEOUT_UNCERTAIN" if is_uncertain else "FAILED_CONFIRMED"
-        err_msg = str(error)[:255] if error else None
+        err_msg = str(error)[:60] if error else None
         tokens = 0 if not is_uncertain else None
 
         return await self.engine.record_attempt_outcome(

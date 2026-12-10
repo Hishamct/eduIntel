@@ -1,6 +1,6 @@
 # EduIntel AI — API Route Inventory
 
-This inventory documents all **83 endpoints** across the **19 routers** mounted in the FastAPI application ([`backend/app/main.py`](file:///home/dell/projects/eduIntel/backend/app/main.py)) on branch `develop/production-readiness`.
+This inventory documents **88 endpoints** across the routers mounted in the FastAPI application ([`backend/app/main.py`](file:///home/dell/projects/eduIntel/backend/app/main.py)) on branch `develop/production-readiness`.
 
 ---
 
@@ -8,7 +8,7 @@ This inventory documents all **83 endpoints** across the **19 routers** mounted 
 
 | Router Tag | Prefix | Endpoint Count | Role Requirement |
 |---|---|:---:|---|
-| **Health & Core** | `/` | 2 | Public |
+| **Health & Core** | `/` | 4 | Public |
 | **Authentication** | `/api/auth` | 4 | Public |
 | **Institutions & Tenants** | `/institutions` | 6 | Authenticated / Platform Admin |
 | **Users & Profiles** | `/api/users` | 3 | Authenticated / Specific Roles |
@@ -19,12 +19,13 @@ This inventory documents all **83 endpoints** across the **19 routers** mounted 
 | **OCR Processing** | `/api/ocr` | 2 | Authenticated (`teacher`/`student`) |
 | **RAG & Vectors** | `/api/rag` | 4 | Authenticated (Tenant Scoped) |
 | **Machine Learning**| `/api/ml` | 4 | Authenticated (`teacher`/`admin`) |
-| **AI Agents & Sessions** | `/api/admin/assistant`, `/api/portal/assistant` | 4 | `admin` / Authenticated (Tenant Scoped) |
-| **Parent Reports** | `/api/reports` | 2 | `admin` / `teacher` (Tenant Scoped) |
-| **Observability** | `/api/observability`| 4 | `admin` (Tenant Scoped) |
+| **AI Agents & Sessions** | `/agents`, `/api/portal/assistant` | 5 | `admin` / Authenticated (Tenant Scoped) |
+| **Parent Reports** | `/reports` | 2 | `admin` / `teacher` (Tenant Scoped) |
+| **Background Jobs** | `/jobs` | 2 | Authenticated (Tenant / Owner / Role Scoped) |
+| **Observability** | `/observability`| 4 | `admin` (Tenant Scoped) |
 | **Tenant FinOps** | `/finops` | 5 | `admin` (Tenant Scoped) |
 | **Platform Admin FinOps** | `/platform-admin/finops` | 10 | Platform Admin |
-| **Total** | | **83** | |
+| **Total** | | **88** | |
 
 ---
 
@@ -33,7 +34,9 @@ This inventory documents all **83 endpoints** across the **19 routers** mounted 
 | Method | Path | Auth / Role | Description | Request Body | Response |
 |---|---|:---:|---|---|---|
 | `GET` | `/` | Public | System root check | None | `{"status": "ok", "app": "EduIntel AI"}` |
-| `GET` | `/health` | Public | System health status | None | `{"status": "healthy", "database": "connected"}` |
+| `GET` | `/health` | Public | System health status & maintenance gate | None | `{"status": "ok", "maintenance": bool}` |
+| `GET` | `/health/redis` | Public | Redis ping, pool metrics, coordination & circuit-breaker snapshots (`200`/`503`) | None | JSON health object |
+| `GET` | `/health/workers` | Public | Global Redis daemon heartbeats (`dispatcher`, `worker`, `reaper`), ARQ queue depth & metrics (`?require_daemons=true`, `200`/`503`) | None | JSON worker probe |
 
 ---
 
@@ -174,29 +177,32 @@ This inventory documents all **83 endpoints** across the **19 routers** mounted 
 | Method | Path | Auth / Role | Description | Request Body | Response |
 |---|---|:---:|---|---|---|
 | `POST` | `/portal/assistant/query` | Authenticated | Chat with Portal Help Assistant (token streaming, guardrails) | `HelpQueryRequest` (message) | `200 OK` (`HelpQueryResponse`) |
+| `POST` | `/agents/portal-assistant/chat/stream` | Authenticated (Rate Limited & Stream Capped) | HTTP SSE streaming Portal Assistant with Redis `InstitutionalStreamManager` (max 10/tenant) & `StreamingValidationBuffer` | `PortalAssistantRequest` | `text/event-stream` (`200 OK`) |
 | `GET` | `/portal/assistant/sessions` | Authenticated | List user's conversation sessions | None | `200 OK` (`List[SessionSummary]`) |
 | `DELETE` | `/portal/assistant/sessions/{session_id}` | Authenticated | Soft-delete conversation session | None | `200 OK` (`{"status": "deleted"}`) |
 | `POST` | `/agents/admin-assistant/chat` | `admin` | LangGraph Admin Assistant (tenant isolation, aggregation guard, SEC-09) | `AdminAssistantChatRequest` | `200 OK` (`AdminAssistantChatResponse`) |
 
 ---
 
-## 12. Parent Reporting Router (`/reports`)
+## 12. Parent Reporting & Background Jobs Routers (`/reports` & `/jobs`)
 
 | Method | Path | Auth / Role | Description | Request Body | Response |
 |---|---|:---:|---|---|---|
-| `POST` | `/reports/parent-report/{student_id}`| `admin`/`teacher` | Generate & email report (timetable check, verified parent_email, SEC-03) | `ParentReportRequest` | `200 OK` (`ParentReportSummary`) |
+| `POST` | `/reports/parent-report/{student_id}`| `admin`/`teacher` | Async queue (`202 Accepted` default) or `?sync=true` parent report generation & encrypted email dispatch (SEC-03) | `ParentReportRequest`, `Idempotency-Key` | `202 Accepted` / `200 OK` |
 | `GET` | `/reports/preview/{student_id}` | `admin`/`teacher` | Preview generated narrative report | None | `200 OK` (`ParentReportPreview`) |
+| `GET` | `/jobs/{job_id}` | Tenant Admin / Teacher / Creator | Inspect durable background job status & `JobAttempt` execution history (RLS bound) | None | `200 OK` (`JobStatusResponse`) |
+| `POST` | `/jobs/{job_id}/cancel` | Tenant Admin / Teacher / Creator | Cancel eligible `PENDING` / `DISPATCHING` / `QUEUED` / `RETRYING` job (RLS bound) | None | `200 OK` / `409 Conflict` (`JobCancelResponse`) |
 
 ---
 
-## 13. Observability Router (`/api/observability`)
+## 13. Observability Router (`/observability`)
 
 | Method | Path | Auth / Role | Description | Request Body | Response |
 |---|---|:---:|---|---|---|
-| `GET` | `/api/observability/costs` | `admin` | Daily/monthly LLM token & ₹ costs | `?month=10&year=2026` | `200 OK` (`CostMetricsResponse`) |
-| `GET` | `/api/observability/traces` | `admin` | Query LangGraph agent trace logs | `?agent=admin_assistant` | `200 OK` (`List[TraceLogItem]`) |
-| `GET` | `/api/observability/rag-eval` | `admin` | Retrieve Ragas evaluation metrics | None | `200 OK` (`RAGEvalSummary`) |
-| `GET` | `/api/observability/audit-logs`| `admin` | Filter system & AI audit trail | `?user_id=uuid&limit=50` | `200 OK` (`List[AuditLogItem]`) |
+| `GET` | `/observability/llm-usage-summary` | `admin` | Daily/monthly LLM token, INR cost, and quota summaries (RLS bound) | `?since_days=30` | `200 OK` (Usage & quota summary) |
+| `GET` | `/observability/agent-traces/summary` | `admin` | LangGraph node call count/avg/max latency & recent runs (RLS bound) | `?since_days=30` | `200 OK` (Trace summary) |
+| `GET` | `/observability/agent-traces/{trace_id}` | `admin` | Step-by-step trace trajectory for a single agent run (RLS bound) | None | `200 OK` (`{trace_id, steps}`) |
+| `GET` | `/observability/jobs/summary` | `admin` | Background queue depth by status, wait/execution latency percentiles (`avg`/`p95`/`max`), reliability rates, and sanitized DLQ summary (RLS bound) | `?since_hours=24&dlq_limit=10` | `200 OK` (`JobObservabilitySummaryResponse`) |
 
 ---
 

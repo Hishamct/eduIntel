@@ -1,10 +1,12 @@
 import asyncio
 import logging
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import settings
+from app.core.rate_limiter import ocr_extract_limiter
+from app.core.tenant import get_trusted_tenant_id
 from app.ocr import service
 from app.ocr.schemas import OcrExtractResponse
 from app.users.dependencies import require_role
@@ -43,9 +45,15 @@ def validate_image_signature(normalized_content_type: str, data: bytes) -> bool:
 
 @router.post("/extract", response_model=OcrExtractResponse)
 async def extract_text_from_image(
+    request: Request,
     file: UploadFile = File(...),
     current_user: User = Depends(require_role("teacher", "admin")),
 ):
+    await ocr_extract_limiter.enforce(
+        request,
+        institution_id=get_trusted_tenant_id(current_user),
+        actor_id=current_user.id,
+    )
     """
     Extracts text from an image using Tesseract OCR with security safeguards:
     - Authentication and role authorization (teacher, admin).

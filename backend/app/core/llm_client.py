@@ -37,18 +37,9 @@ class LLMCallUsage:
 
 
 def _is_rate_limit_error(e: Exception) -> bool:
+    from app.core.resilience import is_rate_limit_error
 
-    msg = str(e)
-    msg_lower = msg.lower()
-    return (
-        "RESOURCE_EXHAUSTED" in msg
-        or "429" in msg
-        or "quota" in msg_lower
-        or "503" in msg
-        or "UNAVAILABLE" in msg
-        or "overloaded" in msg_lower
-        or "high demand" in msg_lower
-    )
+    return is_rate_limit_error(e)
 
 
 def _generate_text_impl(prompt: str, context: Any = None) -> tuple[str, LLMCallUsage]:
