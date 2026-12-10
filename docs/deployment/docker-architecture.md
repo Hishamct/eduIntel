@@ -19,7 +19,11 @@ flowchart TD
     subgraph ComposeNetwork ["Docker Default Bridge Network"]
         Frontend["frontend (caddy:2-alpine)<br><i>Serves SPA & Proxies /api/*</i>"]
         Backend["backend (python:3.12-slim)<br><i>FastAPI Uvicorn Port 8000</i>"]
+        Dispatcher["dispatcher (python:3.12-slim)<br><i>OutboxDispatcher Daemon</i>"]
+        Worker["worker (python:3.12-slim)<br><i>ARQ WorkerSettings Pool</i>"]
+        Reaper["reaper (python:3.12-slim)<br><i>JobReaper Lease Recovery</i>"]
         Postgres["postgres (postgres:16)<br><i>Relational Database</i>"]
+        Redis["redis (redis:7.2-alpine)<br><i>ARQ Queue, Limits & Heartbeats</i>"]
         Chroma["chromadb (chromadb/chroma:latest)<br><i>Vector DB Service</i>"]
     end
 
@@ -28,6 +32,7 @@ flowchart TD
         VolUploads["uploads (/app/uploads)"]
         VolChroma["chroma_data & chromadata"]
         VolPG["pgdata (/var/lib/postgresql/data)"]
+        VolRedis["redis_data (/data)"]
     end
 
     Port80 --> Frontend
@@ -36,13 +41,24 @@ flowchart TD
 
     Frontend -->|"reverse_proxy backend:8000"| Backend
     Backend -->|"postgresql+asyncpg://"| Postgres
+    Backend -->|"redis.asyncio"| Redis
     Backend -->|"HTTP Client"| Chroma
+    Dispatcher -->|"fn_claim / fn_ack"| Postgres
+    Dispatcher -->|"enqueue pointers & heartbeat"| Redis
+    Worker -->|"fn_resolve & tenant RLS"| Postgres
+    Worker -->|"consume ARQ & heartbeat"| Redis
+    Worker -->|"HTTP / OCR / Vector Upsert"| Chroma
+    Reaper -->|"fn_reap_stale / lost_queued"| Postgres
+    Reaper -.->|"fail-soft heartbeat"| Redis
 
     Frontend --- VolCaddy
     Backend --- VolUploads
     Backend --- VolChroma
+    Worker --- VolUploads
+    Worker --- VolChroma
     Chroma --- VolChroma
     Postgres --- VolPG
+    Redis --- VolRedis
 ```
 
 ---
@@ -100,7 +116,21 @@ flowchart TD
 ### 2.4. `chromadb` Container
 - **Image**: `chromadb/chroma:latest`
 - **Volume**: `chromadata:/chroma/chroma`
-- **Networking**: Accessible only within internal Docker network by the backend container.
+- **Networking**: Accessible only within internal Docker network by the backend and worker containers.
+
+### 2.5. `redis` Container
+- **Image**: `redis:7.2-alpine`
+- **Command**: `redis-server --appendonly yes --appendfsync everysec --maxmemory 256mb --maxmemory-policy noeviction`
+- **Volume**: `redis_data:/data`
+- **Healthcheck**: `redis-cli ping` every 10s (`retries: 5`, `timeout: 5s`).
+- **Networking**: Bound strictly to `127.0.0.1:6379:6379` on host.
+
+### 2.6. Background Job Daemon Containers (`dispatcher`, `worker`, `reaper`)
+Built from `./backend` sharing `backend/.env`:
+- **`dispatcher`**: Runs `python -m app.jobs.dispatcher` under the isolated `eduintel_dispatcher` database role, polling `job_outbox` and publishing zero-trust pointers to Redis.
+- **`worker`**: Runs `arq app.jobs.worker.WorkerSettings` under `eduintel_worker` with `uploads`, `chroma_data`, and `./backend/app/ml/models` mounts for OCR/RAG ingestion, email dispatch, and parent report generation.
+- **`reaper`**: Runs `python -m app.jobs.reaper` under `eduintel_reaper` (`depends_on` Postgres + `redis: service_started`) to reclaim crashed worker leases and lost queued jobs even if Redis restarts.
+- **Healthchecks (Phase 6.6)**: All three daemons run `python -m app.jobs.telemetry --check-role <dispatcher|worker|reaper>` (`interval: 30s`, `timeout: 5s`, `retries: 3`, `start_period: 30s`) validating fresh Redis liveness heartbeats.
 
 ---
 
@@ -108,7 +138,8 @@ flowchart TD
 
 | Volume Name | Storage Contents | Criticality | Backup Procedure |
 |---|---|:---:|---|
-| **`pgdata`** | PostgreSQL tables, users, marks, fees, audit logs | 🔴 Critical | Logical `pg_dump` backup script executed daily. |
+| **`pgdata`** | PostgreSQL tables, users, marks, fees, audit logs, background jobs | 🔴 Critical | Logical `pg_dump` backup script executed daily. |
+| **`redis_data`** | Ephemeral AOF buffer for in-flight operational keys | 🟡 Low (Ephemeral) | Reconstructed cleanly from PostgreSQL (`JobReaper` + outbox) on restart. |
 | **`uploads`** | Raw PDF study notes, student homework photos | 🔴 Critical | Tar archive backup synchronized to external storage. |
 | **`chroma_data`**| ChromaDB HNSW vector indices | 🟡 Medium | Snapshot directory or regenerate from `study_materials`. |
 | **`caddy_data`** | Let's Encrypt TLS certificates and private keys | 🟡 Medium | Persisted across container restarts to avoid TLS rate limits. |

@@ -132,10 +132,35 @@ Phase 5 Step 3.6 Stage 7 transformed the rudimentary cost logging table into a d
 
 ---
 
-## 6. Phase 7 Observability Roadmap
+## 6. Phase 6 Worker Observability, Operational Probes & Resilience Telemetry
 
-In Phase 7 (Observability, APM & Structured Logging), the following enhancements are scheduled:
-1. **Prometheus Metrics Exporter**: Expose `/metrics` endpoint with HTTP request duration histograms, active database connection pool sizes, and cache hit rates.
-2. **Structured JSON Logging**: Standardize Python `structlog` formatting across all modules with correlation IDs injected via ASGI middleware.
-3. **Grafana Dashboards**: Pre-built dashboards visualizing latency, token spend, at-risk student counts, and active concurrent user sessions.
+Phase 6 Step 6.6 adds worker metrics, queue wait/execution latencies, health probes, and clean Phase 07 integration hooks across [`backend/app/jobs/telemetry.py`](file:///home/dell/projects/eduIntel/backend/app/jobs/telemetry.py), [`backend/app/main.py`](file:///home/dell/projects/eduIntel/backend/app/main.py), and [`backend/app/observability/`](file:///home/dell/projects/eduIntel/backend/app/observability/).
+
+### 6.1 Global Operational Health Probes (`GET /health/redis` & `GET /health/workers`)
+- **`GET /health/redis`** (unauthenticated): Reports Redis reachability (`200` vs `503`), ping latency, safe connection pool stats, `CoordinationMetrics` snapshots (`stream_reservations_*`, `rate_limit_*`), and circuit-breaker state snapshots (`gemini_llm`, `groq_llm`, `gemini_embeddings`, `smtp_delivery`) from [`backend/app/core/resilience.py`](file:///home/dell/projects/eduIntel/backend/app/core/resilience.py).
+- **`GET /health/workers`** (unauthenticated, optional `?require_daemons=true`): Aggregates global label-free Redis telemetry without querying tenant PostgreSQL rows or exposing PII/payloads:
+  - Redis ARQ ZSET backlog depth (`ZCARD arq:queue`).
+  - TTL-bounded daemon heartbeats (`worker_health:{role}:{instance_id}`) grouped across `dispatcher`, `worker`, and `reaper` (`active_count`, `stale_count`, `age_seconds`), returning HTTP `503 degraded` when Redis is unreachable or a daemon heartbeat is stale beyond `WORKER_HEALTH_STALE_THRESHOLD_SECONDS`.
+  - Prometheus-aligned millisecond duration buckets (`50`–`60000` + `+Inf`) and low-cardinality outcome counters (`dispatcher_*`, `worker_*`, `reaper_*`).
+- **Docker Compose CLI Probe**: Each daemon container invokes `python -m app.jobs.telemetry --check-role <dispatcher|worker|reaper>` to verify a fresh role heartbeat in Redis.
+
+### 6.2 Tenant-Admin Job Observability (`GET /observability/jobs/summary`)
+Protected by `require_role("admin")`, `require_tenant_role("admin")`, and `get_tenant_db` (`FORCE ROW LEVEL SECURITY` on `background_jobs` and `job_attempts`), returning:
+- Point-in-time queue depth by status (`PENDING`, `DISPATCHING`, `QUEUED`, `PROCESSING`, `RETRYING`, `COMPLETED`, `FAILED`, `CANCELLED`) and `active_backlog`.
+- Windowed (`since_hours`, 1–720) throughput, `success_rate`, `failure_rate`, and `avg_attempts_per_job`.
+- PostgreSQL `avg`, `p95` (`percentile_cont(0.95)`), and `max` latency stats (in ms) for `queue_wait_ms`, `dispatch_lag_ms`, and `execution_duration_ms`.
+- Per-`job_type` breakdown and sanitized `recent_dlq` entries explicitly omitting encrypted `payload` data and user identifiers.
+
+### 6.3 Phase 7 Integration Hooks
+- `WorkerTelemetrySink` protocol (`register_telemetry_sink` / `unregister_telemetry_sink`) emits low-cardinality counter increments, millisecond durations, and structured lifecycle events ready for OpenTelemetry / Sentry / Prometheus wiring.
+- `render_prometheus_metrics()` outputs Prometheus text-exposition format (`eduintel_worker_queue_depth`, `eduintel_daemon_active_instances`, `eduintel_*` counters and histogram buckets) with zero high-cardinality labels.
+
+---
+
+## 7. Phase 7 Observability Roadmap
+
+In Phase 7 (Observability, Tracing & Performance Optimization), the full observability stack attaches to Phase 6 telemetry hooks without duplicating responsibilities:
+1. **OpenTelemetry + Jaeger**: HTTP, DB, LangGraph, and worker span trace context propagation (`X-Correlation-ID` & W3C `traceparent`).
+2. **Prometheus & Grafana**: Scrape `/metrics` (via `render_prometheus_metrics()` and app metrics) and provision dashboards for system health, Redis/worker queues, AI fallback rates, and alert rules.
+3. **Langfuse & Sentry**: Dedicated AI trace evaluation (Langfuse) and PII-scrubbed exception reporting integrated with `WorkerTelemetrySink` hooks (Sentry).
 
