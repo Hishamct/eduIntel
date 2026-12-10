@@ -553,8 +553,10 @@ async def reset_app_engine_pool():
     yield
     from app.core.database import engine
     from app.core.redis import redis_manager
+    from app.core.resilience import clear_circuit_redis_states
 
     await engine.dispose()
+    await clear_circuit_redis_states()
     await redis_manager.close()
 
 

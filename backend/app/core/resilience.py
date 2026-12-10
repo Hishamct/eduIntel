@@ -617,3 +617,14 @@ def get_all_circuit_snapshots() -> dict[str, dict[str, Any]]:
 def reset_all_circuit_breakers() -> None:
     for breaker in _CIRCUIT_REGISTRY.values():
         breaker.reset()
+
+
+async def clear_circuit_redis_states() -> None:
+    """Best-effort cleanup of synced circuit keys in Redis when a live client is active."""
+    if not redis_manager.is_reachable or not _CIRCUIT_REGISTRY:
+        return
+    try:
+        async with redis_manager.client_context() as client:
+            await client.delete(*(breaker._redis_key() for breaker in _CIRCUIT_REGISTRY.values()))
+    except (RedisUnavailableError, RedisError, OSError):
+        pass
