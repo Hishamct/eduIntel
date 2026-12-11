@@ -888,3 +888,31 @@ class OfflineRAGBenchmark:
                 clean_isolation_passes / len(results) if results else 1.0
             ),
         }
+
+
+def publish_benchmark_scores_to_langfuse(
+    report: OfflineBenchmarkReport,
+    *,
+    trace_id: str | None = None,
+) -> None:
+    """Optionally publishes offline RAG benchmark evaluation metrics to active Langfuse."""
+    from app.observability.langfuse import is_langfuse_active, record_eval_score
+
+    if not is_langfuse_active():
+        return
+
+    filtered = report.tenant_filtered_retrieval or {}
+    isolation = report.tenant_isolation_security or {}
+    scores = (
+        ("rag.hit_rate_at_3", float(filtered.get("hit_rate_at_3", 0.0))),
+        ("rag.mean_reciprocal_rank", float(filtered.get("mean_reciprocal_rank", 0.0))),
+        ("rag.clean_isolation_pass_rate", float(isolation.get("clean_isolation_pass_rate", 1.0))),
+    )
+    for score_name, score_val in scores:
+        record_eval_score(
+            name=score_name,
+            value=round(score_val, 4),
+            trace_id=trace_id,
+            comment=f"Offline RAG benchmark {report.timestamp}",
+            metadata={"all_thresholds_passed": bool(report.all_thresholds_passed)},
+        )
