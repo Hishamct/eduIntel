@@ -28,6 +28,11 @@ import inspect
 import time
 from collections.abc import Callable
 
+from opentelemetry.trace import Status, StatusCode
+
+from app.observability.langfuse import record_agent_node_span
+from app.observability.otel import get_tracer
+
 
 def traced_node(node_name: str) -> Callable:
     """
@@ -35,11 +40,9 @@ def traced_node(node_name: str) -> Callable:
     async (async def) node functions, since this codebase has both
     (decide_tools_node/generate_node are sync, execute_tools_node is async).
 
-    Appends one step dict to the returned state's "trace_steps" list:
+    Appends one step dict to the returned state's "trace_steps" list AND opens
+    an OpenTelemetry child span (`langgraph.node.<node_name>`) when tracing is active:
         {"node_name": str, "step_order": int, "duration_ms": int, "status": "ok"}
-
-    step_order is just len(prior steps) — so steps come out in run order
-    without needing a separate counter threaded through state.
     """
 
     def decorator(fn: Callable) -> Callable:
@@ -48,36 +51,94 @@ def traced_node(node_name: str) -> Callable:
             @functools.wraps(fn)
             async def async_wrapper(state: dict) -> dict:
                 started_at = time.monotonic()
-                new_state = await fn(state)
-                duration_ms = round((time.monotonic() - started_at) * 1000)
-                prior_steps = new_state.get("trace_steps") or state.get("trace_steps") or []
-                new_state["trace_steps"] = prior_steps + [
-                    {
-                        "node_name": node_name,
-                        "step_order": len(prior_steps),
-                        "duration_ms": duration_ms,
-                        "status": "ok",
-                    }
-                ]
-                return new_state
+                tracer = get_tracer("app.agents.langgraph")
+                prior = state.get("trace_steps") or []
+                with tracer.start_as_current_span(
+                    f"langgraph.node.{node_name}",
+                    attributes={"langgraph.node": node_name, "langgraph.step_order": len(prior)},
+                ) as span:
+                    try:
+                        new_state = await fn(state)
+                    except Exception as exc:
+                        err_ms = round((time.monotonic() - started_at) * 1000)
+                        span.set_attribute("error.type", type(exc).__name__)
+                        span.set_status(Status(StatusCode.ERROR, type(exc).__name__))
+                        record_agent_node_span(
+                            node_name=node_name,
+                            step_order=len(prior),
+                            duration_ms=err_ms,
+                            status="error",
+                            error_type=type(exc).__name__,
+                        )
+                        raise
+                    duration_ms = round((time.monotonic() - started_at) * 1000)
+                    prior_steps = new_state.get("trace_steps") or state.get("trace_steps") or []
+                    step_order = len(prior_steps)
+                    span.set_attribute("langgraph.step_order", step_order)
+                    span.set_attribute("langgraph.duration_ms", duration_ms)
+                    span.set_status(Status(StatusCode.OK))
+                    record_agent_node_span(
+                        node_name=node_name,
+                        step_order=step_order,
+                        duration_ms=duration_ms,
+                        status="ok",
+                    )
+                    new_state["trace_steps"] = prior_steps + [
+                        {
+                            "node_name": node_name,
+                            "step_order": step_order,
+                            "duration_ms": duration_ms,
+                            "status": "ok",
+                        }
+                    ]
+                    return new_state
 
             return async_wrapper
 
         @functools.wraps(fn)
         def sync_wrapper(state: dict) -> dict:
             started_at = time.monotonic()
-            new_state = fn(state)
-            duration_ms = round((time.monotonic() - started_at) * 1000)
-            prior_steps = new_state.get("trace_steps") or state.get("trace_steps") or []
-            new_state["trace_steps"] = prior_steps + [
-                {
-                    "node_name": node_name,
-                    "step_order": len(prior_steps),
-                    "duration_ms": duration_ms,
-                    "status": "ok",
-                }
-            ]
-            return new_state
+            tracer = get_tracer("app.agents.langgraph")
+            prior = state.get("trace_steps") or []
+            with tracer.start_as_current_span(
+                f"langgraph.node.{node_name}",
+                attributes={"langgraph.node": node_name, "langgraph.step_order": len(prior)},
+            ) as span:
+                try:
+                    new_state = fn(state)
+                except Exception as exc:
+                    err_ms = round((time.monotonic() - started_at) * 1000)
+                    span.set_attribute("error.type", type(exc).__name__)
+                    span.set_status(Status(StatusCode.ERROR, type(exc).__name__))
+                    record_agent_node_span(
+                        node_name=node_name,
+                        step_order=len(prior),
+                        duration_ms=err_ms,
+                        status="error",
+                        error_type=type(exc).__name__,
+                    )
+                    raise
+                duration_ms = round((time.monotonic() - started_at) * 1000)
+                prior_steps = new_state.get("trace_steps") or state.get("trace_steps") or []
+                step_order = len(prior_steps)
+                span.set_attribute("langgraph.step_order", step_order)
+                span.set_attribute("langgraph.duration_ms", duration_ms)
+                span.set_status(Status(StatusCode.OK))
+                record_agent_node_span(
+                    node_name=node_name,
+                    step_order=step_order,
+                    duration_ms=duration_ms,
+                    status="ok",
+                )
+                new_state["trace_steps"] = prior_steps + [
+                    {
+                        "node_name": node_name,
+                        "step_order": step_order,
+                        "duration_ms": duration_ms,
+                        "status": "ok",
+                    }
+                ]
+                return new_state
 
         return sync_wrapper
 
