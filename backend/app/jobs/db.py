@@ -15,7 +15,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import settings
+from app.core.database import build_engine_connect_args
 from app.core.tenant import normalize_institution_id
+from app.observability.otel import instrument_sqlalchemy_engine
 
 
 def resolve_daemon_database_url(configured_url: str | None, *, daemon_name: str) -> str:
@@ -34,18 +36,31 @@ def resolve_daemon_database_url(configured_url: str | None, *, daemon_name: str)
     return settings.DATABASE_URL
 
 
-def create_daemon_engine(database_url: str, *, pool_size: int = 5, max_overflow: int = 5) -> AsyncEngine:
+def create_daemon_engine(
+    database_url: str,
+    *,
+    pool_size: int | None = None,
+    max_overflow: int | None = None,
+) -> AsyncEngine:
     """Creates a bounded, pre-pinging AsyncEngine dedicated to a daemon process."""
-    return create_async_engine(
+    effective_pool_size = settings.JOB_DAEMON_DB_POOL_SIZE if pool_size is None else pool_size
+    effective_max_overflow = (
+        settings.JOB_DAEMON_DB_MAX_OVERFLOW if max_overflow is None else max_overflow
+    )
+    daemon_engine = create_async_engine(
         database_url,
         echo=settings.DB_ECHO,
         future=True,
-        pool_size=pool_size,
-        max_overflow=max_overflow,
+        pool_size=effective_pool_size,
+        max_overflow=effective_max_overflow,
         pool_timeout=settings.DB_POOL_TIMEOUT,
         pool_recycle=settings.DB_POOL_RECYCLE,
         pool_pre_ping=settings.DB_POOL_PRE_PING,
+        pool_use_lifo=settings.DB_POOL_USE_LIFO,
+        connect_args=build_engine_connect_args(),
     )
+    instrument_sqlalchemy_engine(daemon_engine)
+    return daemon_engine
 
 
 def create_daemon_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:

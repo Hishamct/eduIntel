@@ -1,0 +1,104 @@
+{
+  "generated_at": "2026-12-13T08:14:29.793743+00:00",
+  "seeded_rows_per_core_table": 1000,
+  "benchmarks": [
+    {
+      "query": "llm_usage_provider_window",
+      "execution_time_ms": 0.091,
+      "planning_time_ms": 0.305,
+      "node_types": [
+        "Aggregate",
+        "Index Scan"
+      ],
+      "indexes_used": [
+        "ix_llm_usage_logs_inst_provider_created"
+      ],
+      "shared_hit_blocks": 5,
+      "shared_read_blocks": 0
+    },
+    {
+      "query": "llm_usage_summary_window",
+      "execution_time_ms": 0.141,
+      "planning_time_ms": 0.714,
+      "node_types": [
+        "Aggregate",
+        "Index Scan",
+        "Sort"
+      ],
+      "indexes_used": [
+        "ix_llm_usage_logs_inst_created"
+      ],
+      "shared_hit_blocks": 5,
+      "shared_read_blocks": 0
+    },
+    {
+      "query": "audit_logs_window",
+      "execution_time_ms": 0.024,
+      "planning_time_ms": 0.124,
+      "node_types": [
+        "Aggregate",
+        "Index Scan"
+      ],
+      "indexes_used": [
+        "ix_audit_logs_inst_created"
+      ],
+      "shared_hit_blocks": 4,
+      "shared_read_blocks": 0
+    },
+    {
+      "query": "agent_trace_detail_lookup",
+      "execution_time_ms": 0.013,
+      "planning_time_ms": 0.156,
+      "node_types": [
+        "Index Scan"
+      ],
+      "indexes_used": [
+        "ix_agent_trace_logs_inst_trace_step"
+      ],
+      "shared_hit_blocks": 3,
+      "shared_read_blocks": 0
+    },
+    {
+      "query": "background_jobs_window_stats",
+      "execution_time_ms": 0.215,
+      "planning_time_ms": 0.265,
+      "node_types": [
+        "Aggregate",
+        "Index Scan"
+      ],
+      "indexes_used": [
+        "ix_background_jobs_inst_created"
+      ],
+      "shared_hit_blocks": 3,
+      "shared_read_blocks": 0
+    },
+    {
+      "query": "homework_submissions_recent",
+      "execution_time_ms": 0.105,
+      "planning_time_ms": 0.154,
+      "node_types": [
+        "Limit",
+        "Seq Scan",
+        "Sort"
+      ],
+      "indexes_used": [],
+      "shared_hit_blocks": 6,
+      "shared_read_blocks": 0
+    },
+    {
+      "query": "study_materials_recent",
+      "execution_time_ms": 0.073,
+      "planning_time_ms": 0.143,
+      "node_types": [
+        "Index Scan",
+        "Limit",
+        "Sort"
+      ],
+      "indexes_used": [
+        "ix_study_materials_institution_id"
+      ],
+      "shared_hit_blocks": 4,
+      "shared_read_blocks": 0
+    }
+  ]
+}

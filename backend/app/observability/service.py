@@ -520,20 +520,25 @@ async def _get_gemini_quota_status(
     today_start_pacific = now_pacific.replace(hour=0, minute=0, second=0, microsecond=0)
     today_start = today_start_pacific.astimezone(UTC)
     minute_start = now_utc - timedelta(minutes=1)
+    window_start = min(today_start, minute_start)
 
-    rpd_stmt = select(func.count(LLMUsageLog.id)).where(
+    quota_stmt = select(
+        func.coalesce(
+            func.sum(case((LLMUsageLog.created_at >= today_start, 1), else_=0)),
+            0,
+        ),
+        func.coalesce(
+            func.sum(case((LLMUsageLog.created_at >= minute_start, 1), else_=0)),
+            0,
+        ),
+    ).where(
         LLMUsageLog.institution_id == institution_id,
         LLMUsageLog.provider == "gemini",
-        LLMUsageLog.created_at >= today_start,
+        LLMUsageLog.created_at >= window_start,
     )
-    used_today = (await db.execute(rpd_stmt)).scalar() or 0
-
-    rpm_stmt = select(func.count(LLMUsageLog.id)).where(
-        LLMUsageLog.institution_id == institution_id,
-        LLMUsageLog.provider == "gemini",
-        LLMUsageLog.created_at >= minute_start,
-    )
-    used_this_minute = (await db.execute(rpm_stmt)).scalar() or 0
+    used_today_raw, used_this_minute_raw = (await db.execute(quota_stmt)).one()
+    used_today = int(used_today_raw or 0)
+    used_this_minute = int(used_this_minute_raw or 0)
 
     return {
         "requests_used_today": used_today,
@@ -562,36 +567,30 @@ async def _get_groq_quota_status(
     today_start_groq_tz = now_groq_tz.replace(hour=0, minute=0, second=0, microsecond=0)
     today_start = today_start_groq_tz.astimezone(UTC)
     minute_start = now_utc - timedelta(minutes=1)
+    window_start = min(today_start, minute_start)
 
-    requests_today_stmt = select(func.count(LLMUsageLog.id)).where(
+    row_tokens_expr = func.coalesce(LLMUsageLog.input_tokens, 0) + func.coalesce(LLMUsageLog.output_tokens, 0)
+    groq_stmt = select(
+        func.coalesce(func.sum(case((LLMUsageLog.created_at >= today_start, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((LLMUsageLog.created_at >= minute_start, 1), else_=0)), 0),
+        func.coalesce(
+            func.sum(case((LLMUsageLog.created_at >= today_start, row_tokens_expr), else_=0)),
+            0,
+        ),
+        func.coalesce(
+            func.sum(case((LLMUsageLog.created_at >= minute_start, row_tokens_expr), else_=0)),
+            0,
+        ),
+    ).where(
         LLMUsageLog.institution_id == institution_id,
         LLMUsageLog.provider == "groq",
-        LLMUsageLog.created_at >= today_start,
+        LLMUsageLog.created_at >= window_start,
     )
-    requests_today = (await db.execute(requests_today_stmt)).scalar() or 0
-
-    requests_this_minute_stmt = select(func.count(LLMUsageLog.id)).where(
-        LLMUsageLog.institution_id == institution_id,
-        LLMUsageLog.provider == "groq",
-        LLMUsageLog.created_at >= minute_start,
-    )
-    requests_this_minute = (await db.execute(requests_this_minute_stmt)).scalar() or 0
-
-    tokens_today_stmt = select(func.sum(LLMUsageLog.input_tokens), func.sum(LLMUsageLog.output_tokens)).where(
-        LLMUsageLog.institution_id == institution_id,
-        LLMUsageLog.provider == "groq",
-        LLMUsageLog.created_at >= today_start,
-    )
-    in_today, out_today = (await db.execute(tokens_today_stmt)).one()
-    tokens_today = int(in_today or 0) + int(out_today or 0)
-
-    tokens_this_minute_stmt = select(func.sum(LLMUsageLog.input_tokens), func.sum(LLMUsageLog.output_tokens)).where(
-        LLMUsageLog.institution_id == institution_id,
-        LLMUsageLog.provider == "groq",
-        LLMUsageLog.created_at >= minute_start,
-    )
-    in_min, out_min = (await db.execute(tokens_this_minute_stmt)).one()
-    tokens_this_minute = int(in_min or 0) + int(out_min or 0)
+    req_today_raw, req_min_raw, tok_today_raw, tok_min_raw = (await db.execute(groq_stmt)).one()
+    requests_today = int(req_today_raw or 0)
+    requests_this_minute = int(req_min_raw or 0)
+    tokens_today = int(tok_today_raw or 0)
+    tokens_this_minute = int(tok_min_raw or 0)
 
     return {
         "requests_used_today": requests_today,
@@ -652,29 +651,7 @@ async def get_job_observability_summary(
         )
     )
 
-    # 2. Windowed throughput, success/failure rates, and average attempts
-    overview_stmt = select(
-        func.count(BackgroundJob.id),
-        func.coalesce(func.sum(case((BackgroundJob.status == JobStatus.COMPLETED.value, 1), else_=0)), 0),
-        func.coalesce(func.sum(case((BackgroundJob.status == JobStatus.FAILED.value, 1), else_=0)), 0),
-        func.coalesce(func.sum(case((BackgroundJob.status == JobStatus.RETRYING.value, 1), else_=0)), 0),
-        func.coalesce(func.sum(case((BackgroundJob.status == JobStatus.CANCELLED.value, 1), else_=0)), 0),
-        func.avg(BackgroundJob.attempt_count),
-    ).where(
-        BackgroundJob.institution_id == institution_id,
-        BackgroundJob.created_at >= cutoff,
-    )
-    total_jobs, completed_cnt, failed_cnt, retrying_cnt, cancelled_cnt, avg_attempts = (
-        await db.execute(overview_stmt)
-    ).one()
-
-    completed_int = int(completed_cnt or 0)
-    failed_int = int(failed_cnt or 0)
-    terminal_total = completed_int + failed_int
-    success_rate = round(completed_int / terminal_total, 4) if terminal_total > 0 else None
-    failure_rate = round(failed_int / terminal_total, 4) if terminal_total > 0 else None
-
-    # 3. Windowed queue wait & dispatch lag latency (ms)
+    # 2 & 3. Windowed throughput, success/failure rates, queue wait, and dispatch lag in a single scan
     wait_expr = func.greatest(
         0.0,
         func.extract(
@@ -683,37 +660,53 @@ async def get_job_observability_summary(
         )
         * 1000.0,
     )
-    wait_row = (
-        await db.execute(
-            select(
-                func.avg(wait_expr),
-                func.percentile_cont(0.95).within_group(wait_expr),
-                func.max(wait_expr),
-            ).where(
-                BackgroundJob.institution_id == institution_id,
-                BackgroundJob.created_at >= cutoff,
-                BackgroundJob.started_at.is_not(None),
-            )
-        )
-    ).one()
-
+    cond_wait_expr = case((BackgroundJob.started_at.is_not(None), wait_expr), else_=None)
     lag_expr = func.greatest(
         0.0,
         func.extract("epoch", BackgroundJob.queued_at - BackgroundJob.created_at) * 1000.0,
     )
-    lag_row = (
-        await db.execute(
-            select(
-                func.avg(lag_expr),
-                func.percentile_cont(0.95).within_group(lag_expr),
-                func.max(lag_expr),
-            ).where(
-                BackgroundJob.institution_id == institution_id,
-                BackgroundJob.created_at >= cutoff,
-                BackgroundJob.queued_at.is_not(None),
-            )
-        )
-    ).one()
+    cond_lag_expr = case((BackgroundJob.queued_at.is_not(None), lag_expr), else_=None)
+
+    overview_stmt = select(
+        func.count(BackgroundJob.id),
+        func.coalesce(func.sum(case((BackgroundJob.status == JobStatus.COMPLETED.value, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((BackgroundJob.status == JobStatus.FAILED.value, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((BackgroundJob.status == JobStatus.RETRYING.value, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((BackgroundJob.status == JobStatus.CANCELLED.value, 1), else_=0)), 0),
+        func.avg(BackgroundJob.attempt_count),
+        func.avg(cond_wait_expr),
+        func.percentile_cont(0.95).within_group(cond_wait_expr),
+        func.max(cond_wait_expr),
+        func.avg(cond_lag_expr),
+        func.percentile_cont(0.95).within_group(cond_lag_expr),
+        func.max(cond_lag_expr),
+    ).where(
+        BackgroundJob.institution_id == institution_id,
+        BackgroundJob.created_at >= cutoff,
+    )
+    (
+        total_jobs,
+        completed_cnt,
+        failed_cnt,
+        retrying_cnt,
+        cancelled_cnt,
+        avg_attempts,
+        wait_avg,
+        wait_p95,
+        wait_max,
+        lag_avg,
+        lag_p95,
+        lag_max,
+    ) = (await db.execute(overview_stmt)).one()
+
+    completed_int = int(completed_cnt or 0)
+    failed_int = int(failed_cnt or 0)
+    terminal_total = completed_int + failed_int
+    success_rate = round(completed_int / terminal_total, 4) if terminal_total > 0 else None
+    failure_rate = round(failed_int / terminal_total, 4) if terminal_total > 0 else None
+
+    wait_row = (wait_avg, wait_p95, wait_max)
+    lag_row = (lag_avg, lag_p95, lag_max)
 
     # 4. Windowed worker attempt execution duration (ms)
     exec_row = (
