@@ -1,0 +1,24 @@
+# Exclude local environments, secrets, tests, caches, and runtime data dirs
+.env
+.env.*
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+tests/
+mlruns/
+mlflow.db
+uploads/
+chroma_data/
+*.log
+.DS_Store
+Dockerfile*
+docker-compose*
