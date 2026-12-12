@@ -1,0 +1,51 @@
+{
+  "uid": "eduintel-01-system-health",
+  "title": "01. EduIntel System Health",
+  "tags": ["eduintel", "system", "observability"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Backend Scrape Up",
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "targets": [{ "refId": "A", "expr": "up{job=\"eduintel-backend\"}" }]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Redis Reachable",
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "targets": [{ "refId": "A", "expr": "eduintel_redis_reachable" }]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Active HTTP Requests In Flight",
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "targets": [{ "refId": "A", "expr": "eduintel_http_requests_in_flight" }]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Active Daemon Instances by Role",
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "targets": [{ "refId": "A", "expr": "eduintel_daemon_active_instances" }]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "External Circuit Breaker States (0=Closed, 1=Half-Open, 2=Open)",
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "targets": [{ "refId": "A", "expr": "eduintel_circuit_breaker_state" }]
+    }
+  ]
+}

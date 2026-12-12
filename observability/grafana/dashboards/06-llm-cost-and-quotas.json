@@ -1,0 +1,82 @@
+{
+  "uid": "eduintel-06-llm-cost-and-quotas",
+  "title": "06 - LLM Token Consumption & Quota Enforcement",
+  "tags": ["eduintel", "finops", "quota", "phase-7"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Token Throughput by Provider & Type (Prompt vs Candidate)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (provider, token_type) (rate(eduintel_ai_tokens_total[5m])) * 60",
+          "legendFormat": "{{provider}} ({{token_type}}) / min"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Total Quota Denials (24h)",
+      "gridPos": { "h": 8, "w": 6, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(eduintel_ai_quota_denials_total[24h]))",
+          "legendFormat": "Denials"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Quota Denials by Error Code & Limit Type",
+      "gridPos": { "h": 8, "w": 6, "x": 18, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (code, limit_type) (rate(eduintel_ai_quota_denials_total[5m]))",
+          "legendFormat": "{{code}} / {{limit_type}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "barchart",
+      "title": "Cumulative Tokens by Provider (6h)",
+      "gridPos": { "h": 8, "w": 14, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (provider, token_type) (increase(eduintel_ai_tokens_total[6h]))",
+          "legendFormat": "{{provider}} ({{token_type}})"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "text",
+      "title": "FinOps INR Monetary Liability & Reservation Ledger Notice",
+      "gridPos": { "h": 8, "w": 10, "x": 14, "y": 8 },
+      "options": {
+        "mode": "markdown",
+        "content": "### Dual-Ledger FinOps Separation\n\nPrometheus metrics track **system-wide aggregate token volumes** and **quota denial signals** with bounded cardinality.\n\nAuthoritative **INR monetary spend, reservation reconciliations, 10% risk-reserve enforcement, and per-institution quota telemetry** are served via RLS-protected backend FinOps endpoints:\n- `GET /finops/summary` (Authenticated Institution / Platform Admin)\n- `GET /finops/reservations` (Reservation ledger audit)\n- `GET /finops/usage-daily` (Daily INR & token accounting)\n\nSee [docs/operations/observability.md](https://github.com) for operational runbooks."
+      }
+    }
+  ]
+}

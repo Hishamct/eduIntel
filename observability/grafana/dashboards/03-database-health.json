@@ -1,0 +1,59 @@
+{
+  "uid": "eduintel-03-database-health",
+  "title": "03. EduIntel Database Health",
+  "tags": ["eduintel", "postgres", "pool"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "SQLAlchemy Pool Utilization",
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        { "refId": "A", "expr": "eduintel_db_pool_size" },
+        { "refId": "B", "expr": "eduintel_db_pool_checked_in" },
+        { "refId": "C", "expr": "eduintel_db_pool_checked_out" },
+        { "refId": "D", "expr": "eduintel_db_pool_overflow" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Total Checked Out + Overflow Connections",
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        { "refId": "A", "expr": "eduintel_db_pool_checked_out + eduintel_db_pool_overflow" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Database Pool Saturation Ratio (%)",
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "fieldConfig": { "defaults": { "unit": "percentunit" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(eduintel_db_pool_checked_out + eduintel_db_pool_overflow) / clamp_min(eduintel_db_pool_size, 1)",
+          "legendFormat": "Pool Utilization Ratio"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "text",
+      "title": "PostgreSQL Trace & Slow Query Architecture",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "options": {
+        "mode": "markdown",
+        "content": "### SQL Observability & Alerting Thresholds\n\n- **Alert Trigger (`EduIntelDBPoolExhaustion`):** Fires `critical` when `checked_out + overflow >= 13` for `2m` (15 total pool+overflow budget).\n- **Literal-Stripped SQL Spans (Jaeger):** Search `db.system=postgresql` in Jaeger (`http://127.0.0.1:16686`) to inspect slow SQL queries across FastAPI and `dispatcher`/`worker`/`reaper` daemons with zero PII bind values.\n- **3-Phase Checkout Hygiene:** LLM streaming executes zero PostgreSQL queries while waiting on external inference sockets."
+      }
+    }
+  ]
+}

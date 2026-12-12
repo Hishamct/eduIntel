@@ -1,0 +1,83 @@
+groups:
+  - name: eduintel-core-alerts
+    rules:
+      - alert: EduIntelBackendDown
+        expr: up{job="eduintel-backend"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "EduIntel FastAPI backend target is unreachable"
+          description: "Prometheus cannot scrape /metrics from eduintel-backend for 1 minute."
+
+      - alert: EduIntelHighAPIErrorRate
+        expr: |
+          (
+            sum(rate(eduintel_http_requests_total{status_class="5xx"}[5m]))
+            /
+            clamp_min(sum(rate(eduintel_http_requests_total[5m])), 0.001)
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HTTP 5xx error rate above 5%"
+          description: "EduIntel API 5xx error ratio exceeded 5% over the last 5 minutes."
+
+      - alert: EduIntelHighAPILatencyP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, route) (rate(eduintel_http_request_duration_ms_bucket[5m]))
+          ) > 1000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "API p95 latency exceeded 1000ms"
+          description: "Route {{ $labels.route }} p95 latency is above 1000ms for 5 minutes."
+
+      - alert: EduIntelDBPoolExhaustion
+        expr: (eduintel_db_pool_checked_out + eduintel_db_pool_overflow) >= 13
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "SQLAlchemy database pool nearing saturation"
+          description: "Checked-out plus overflow connections reached {{ $value }} of 15 max."
+
+      - alert: EduIntelRedisUnreachable
+        expr: eduintel_redis_reachable == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Operational Redis cluster unreachable"
+          description: "EduIntel backend reports eduintel_redis_reachable == 0; fail-soft degraded mode active."
+
+      - alert: EduIntelWorkerDaemonMissing
+        expr: eduintel_daemon_active_instances == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Background job daemon heartbeat missing"
+          description: "Daemon role {{ $labels.role }} has 0 active instances for 2 minutes."
+
+      - alert: EduIntelExternalCircuitOpen
+        expr: eduintel_circuit_breaker_state == 2
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "External service circuit breaker is OPEN"
+          description: "Circuit {{ $labels.circuit }} transitioned to OPEN (state=2)."
+
+      - alert: EduIntelHighAIFallbackRate
+        expr: sum(rate(eduintel_ai_fallback_total[5m])) > 0.2
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Elevated Gemini-to-Groq fallback rate"
+          description: "AI provider failover rate is {{ $value }} req/sec over the last 5 minutes."

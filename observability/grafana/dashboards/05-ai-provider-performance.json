@@ -1,0 +1,102 @@
+{
+  "uid": "eduintel-05-ai-provider-performance",
+  "title": "05. EduIntel AI Provider Performance & Failover",
+  "tags": ["eduintel", "ai", "llm", "phase-7"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "AI Request Rate by Provider & Outcome",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (provider, outcome) (rate(eduintel_ai_requests_total[5m]))",
+          "legendFormat": "{{provider}} ({{outcome}})"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "AI Provider Latency Quantiles (P50 / P95 / P99)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ms" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.50, sum by (le, provider) (rate(eduintel_ai_latency_ms_bucket[5m])))",
+          "legendFormat": "{{provider}} P50"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, provider) (rate(eduintel_ai_latency_ms_bucket[5m])))",
+          "legendFormat": "{{provider}} P95"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le, provider) (rate(eduintel_ai_latency_ms_bucket[5m])))",
+          "legendFormat": "{{provider}} P99"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "AI Provider Fallback Rate (from -> to)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (from_provider, to_provider, operation) (rate(eduintel_ai_fallback_total[5m]))",
+          "legendFormat": "{{from_provider}} -> {{to_provider}} ({{operation}})"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "External AI Circuit Breaker State & Trips",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (circuit) (eduintel_circuit_breaker_state)",
+          "legendFormat": "State: {{circuit}} (0=closed, 1=half_open, 2=open)"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (circuit) (increase(eduintel_circuit_breaker_trips_total[15m]))",
+          "legendFormat": "Trips (15m): {{circuit}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "barchart",
+      "title": "AI Operations by Model & Provider (15m)",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (provider, model, operation) (increase(eduintel_ai_requests_total[15m]))",
+          "legendFormat": "{{provider}} / {{model}} / {{operation}}"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+{
+  "uid": "eduintel-02-api-performance",
+  "title": "02. EduIntel API Performance",
+  "tags": ["eduintel", "api", "http"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "HTTP Request Rate by Status Class",
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (status_class) (rate(eduintel_http_requests_total[5m]))"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "HTTP Latency p95 (ms) by Route Template",
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, route) (rate(eduintel_http_request_duration_ms_bucket[5m])))"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "HTTP Latency p50 & p99 (ms)",
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(eduintel_http_request_duration_ms_bucket[5m])))"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(eduintel_http_request_duration_ms_bucket[5m])))"
+        }
+      ]
+    }
+  ]
+}

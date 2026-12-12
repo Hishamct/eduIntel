@@ -1,0 +1,54 @@
+{
+  "uid": "eduintel-04-redis-and-worker-queue",
+  "title": "04. EduIntel Redis & Worker Queue",
+  "tags": ["eduintel", "redis", "workers", "arq"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "ARQ Redis Queue Depth",
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [{ "refId": "A", "expr": "eduintel_worker_queue_depth" }]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Redis Pool Connections",
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        { "refId": "A", "expr": "eduintel_redis_pool_in_use" },
+        { "refId": "B", "expr": "eduintel_redis_pool_available" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Worker Job Execution p95 (ms)",
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(eduintel_worker_execution_ms_bucket[5m])))"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Stream Reservations & Rate Limit Blocks",
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        { "refId": "A", "expr": "rate(eduintel_coordination_stream_reservations_acquired_total[5m])" },
+        { "refId": "B", "expr": "rate(eduintel_coordination_rate_limit_blocked_total[5m])" }
+      ]
+    }
+  ]
+}
