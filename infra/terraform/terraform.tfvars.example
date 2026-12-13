@@ -1,0 +1,20 @@
+# ==============================================================================
+# EduIntel AWS Production Terraform Variables Example
+# ==============================================================================
+# Never place secrets (such as redis_auth_token) inside committed *.tfvars files.
+# Pass sensitive values via environment: `export TF_VAR_redis_auth_token="..."`
+
+project_name             = "eduintel"
+environment              = "production"
+aws_region               = "ap-south-1"
+vpc_cidr                 = "10.20.0.0/16"
+availability_zones       = ["ap-south-1a", "ap-south-1b"]
+db_instance_class        = "db.t4g.small"
+db_multi_az              = true
+db_backup_retention_days = 14
+deletion_protection      = true
+skip_final_snapshot      = false
+redis_node_type          = "cache.t4g.micro"
+redis_num_cache_nodes    = 2
+domain_name              = "app.eduintelai.in"
+acm_certificate_arn      = "arn:aws:acm:ap-south-1:123456789012:certificate/REPLACE-WITH-ACM-CERT-ID"
