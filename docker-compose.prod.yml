@@ -1,0 +1,155 @@
+# ==============================================================================
+# EduIntel AI — Production Hardening Compose Overlay (Phase 8 Step 8.3)
+# ==============================================================================
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# Enforces:
+#   - Strictly internal DB / Redis / Chroma network isolation (zero host ports)
+#   - Caddy TLS 1.3 edge termination + HSTS / CSP / X-Frame-Options headers
+#   - Bounded CPU, memory, PID limits & log rotation on every service
+#   - Fail-closed production config preflight & service_healthy startup ordering
+#   - Non-root execution (`appuser` UID 10001 on backend/daemons) + no-new-privileges
+
+x-prod-logging: &prod-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-prod-security: &prod-security
+  - no-new-privileges:true
+
+services:
+  postgres:
+    restart: always
+    ports: !reset []
+    mem_limit: 2048m
+    cpus: 2.0
+    pids_limit: 256
+    security_opt: *prod-security
+    logging: *prod-logging
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-eduintel} -d $${POSTGRES_DB:-eduintel}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  redis:
+    restart: always
+    ports: !reset []
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 128
+    security_opt: *prod-security
+    logging: *prod-logging
+
+  chromadb:
+    restart: always
+    mem_limit: 1024m
+    cpus: 1.0
+    pids_limit: 256
+    security_opt: *prod-security
+    logging: *prod-logging
+
+  backend:
+    restart: always
+    env_file:
+      - ${EDUINTEL_PROD_ENV_FILE:-./backend/.env}
+    environment:
+      ENVIRONMENT: production
+      PREFLIGHT_STRICT_IN_PRODUCTION: "true"
+      LOG_FORMAT: json
+    mem_limit: 1536m
+    cpus: 2.0
+    pids_limit: 256
+    security_opt: *prod-security
+    logging: *prod-logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      chromadb:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  dispatcher:
+    restart: always
+    env_file:
+      - ${EDUINTEL_PROD_ENV_FILE:-./backend/.env}
+    environment:
+      ENVIRONMENT: production
+      LOG_FORMAT: json
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 128
+    security_opt: *prod-security
+    logging: *prod-logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    restart: always
+    env_file:
+      - ${EDUINTEL_PROD_ENV_FILE:-./backend/.env}
+    environment:
+      ENVIRONMENT: production
+      LOG_FORMAT: json
+    mem_limit: 2048m
+    cpus: 2.0
+    pids_limit: 256
+    security_opt: *prod-security
+    logging: *prod-logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      chromadb:
+        condition: service_started
+
+  reaper:
+    restart: always
+    env_file:
+      - ${EDUINTEL_PROD_ENV_FILE:-./backend/.env}
+    environment:
+      ENVIRONMENT: production
+      LOG_FORMAT: json
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 128
+    security_opt: *prod-security
+    logging: *prod-logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  frontend:
+    restart: always
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-eduintelai.in}
+      ACME_EMAIL: ${ACME_EMAIL:-ops@eduintelai.in}
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+      - ./frontend/Caddyfile.prod:/etc/caddy/Caddyfile:ro
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    security_opt: *prod-security
+    logging: *prod-logging
+    depends_on:
+      backend:
+        condition: service_healthy

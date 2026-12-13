@@ -1,0 +1,12 @@
+# Exclude local node_modules, build artifacts, secrets, and test suites
+node_modules/
+dist/
+.env
+.env.*
+tests/
+coverage/
+.git/
+.gitignore
+*.log
+.DS_Store
+Dockerfile*
