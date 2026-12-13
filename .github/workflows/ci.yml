@@ -34,7 +34,7 @@ jobs:
         run: |
           cd backend
           set -o pipefail
-          python -m ruff check --output-format=github . 2>&1 | tee ruff-output.txt
+          python -m ruff check --output-format=github . ../scripts/dr_helper.py ../scripts/prod_smoke_test.py 2>&1 | tee ruff-output.txt
 
       - name: Publish Ruff Summary
         if: always()
@@ -269,4 +269,77 @@ jobs:
       - name: Run Demo Mode Security Verification
         run: |
           node frontend/tests/test_sec11_demo_mode_remediation.js
+
+  release_gates:
+    name: Production Container, Trivy & IaC Gates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+
+      - name: Build Production Docker Images
+        run: |
+          docker build -t eduintel-backend:ci -f backend/Dockerfile backend
+          docker build -t eduintel-frontend:ci -f frontend/Dockerfile frontend
+
+      - name: Verify Non-Root, No-GCC & Live Google RE2 Inside Backend Container
+        run: |
+          docker run --rm eduintel-backend:ci sh -c 'test "$(id -u)" = "10001" && ! command -v gcc >/dev/null 2>&1'
+          docker run --rm \
+            -e ENVIRONMENT=testing \
+            -e DATABASE_URL=postgresql+asyncpg://ci:ci@localhost:5432/ci \
+            -e JWT_SECRET_KEY=ci-container-probe-key-at-least-32-chars \
+            -e GEMINI_API_KEY=ci \
+            -e GROQ_API_KEY=ci \
+            -e SMTP_HOST=localhost \
+            -e SMTP_USER=ci \
+            -e SMTP_PASSWORD=ci \
+            -e EMAIL_FROM=ci@localhost.test \
+            eduintel-backend:ci python -c "import re2, sys, time; from app.guardrails import redos_guard as rg; assert rg.HAVE_RE2 is True; assert 're2' in sys.modules; rg.validate_patterns_at_startup(); t0 = time.perf_counter(); res = rg.safe_regex_search(r'(a+)+$', 'a' * 5000 + '!'); ms = (time.perf_counter() - t0) * 1000.0; assert res is False and ms < 100.0, ms; print(f'CI Container RE2 OK: {ms:.3f}ms')"
+
+      - name: Verify Caddy Edge Configs & Built SPA Bundle
+        run: |
+          docker run --rm -e SITE_ADDRESS=app.eduintelai.in -e ACME_EMAIL=ops@eduintelai.in \
+            -v "${PWD}/frontend/Caddyfile.prod:/etc/caddy/Caddyfile.prod:ro" \
+            eduintel-frontend:ci sh -c "
+              set -e
+              caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+              caddy validate --config /etc/caddy/Caddyfile.prod --adapter caddyfile
+              test -f /usr/share/caddy/index.html
+              ls /usr/share/caddy/assets/*.js >/dev/null
+            "
+
+      - name: Scan Production Images with Trivy (CRITICAL Fixable Gate)
+        run: |
+          for img in eduintel-backend:ci eduintel-frontend:ci; do
+            echo "=== Trivy Scan: $img ===" >> "$GITHUB_STEP_SUMMARY"
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+              aquasec/trivy:0.58.1 image --ignore-unfixed --severity HIGH,CRITICAL --format table "$img" | tee -a "$GITHUB_STEP_SUMMARY"
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+              aquasec/trivy:0.58.1 image --ignore-unfixed --severity CRITICAL --exit-code 1 "$img"
+          done
+
+      - name: Validate Production Compose, DR Scripts, Alertmanager & Prometheus
+        run: |
+          bash -n scripts/backup.sh scripts/restore.sh scripts/verify_migrations.sh
+          POSTGRES_PASSWORD=ci-probe docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
+          docker compose --profile observability config --quiet
+          docker run --rm --entrypoint amtool \
+            -v "${PWD}/observability/alertmanager:/etc/alertmanager:ro" \
+            prom/alertmanager:v0.27.0 check-config /etc/alertmanager/alertmanager.yml
+          docker run --rm --entrypoint promtool \
+            -v "${PWD}/observability/prometheus:/etc/prometheus:ro" \
+            prom/prometheus:v2.55.1 check config /etc/prometheus/prometheus.yml
+          docker run --rm --entrypoint promtool \
+            -v "${PWD}/observability/prometheus:/etc/prometheus:ro" \
+            prom/prometheus:v2.55.1 check rules /etc/prometheus/alerts.yml
+
+      - name: Validate AWS Terraform Format & Schema
+        run: |
+          docker run --rm -v "${PWD}/infra/terraform:/workspace" -w /workspace \
+            hashicorp/terraform:1.9 fmt -check -recursive
+          docker run --rm -v "${PWD}/infra/terraform:/workspace" -w /workspace \
+            hashicorp/terraform:1.9 init -backend=false
+          docker run --rm -v "${PWD}/infra/terraform:/workspace" -w /workspace \
+            hashicorp/terraform:1.9 validate
 

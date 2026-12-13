@@ -8,6 +8,7 @@ transaction marker creation/verification, and Level 4 cross-engine validation.
 import argparse
 import asyncio
 import hashlib
+import hmac
 import json
 import os
 import shutil
@@ -28,12 +29,12 @@ ASSOCIATED_DATA = b"eduintel-backup-v1"
 
 
 def get_key_bytes(key_str: str | None) -> bytes:
-    """Resolves 256-bit AES key from argument, environment, or key file."""
+    """Resolves a strict 256-bit AES key from argument, environment, or key file."""
     raw_key = key_str or os.environ.get("BACKUP_ENCRYPTION_KEY")
     if not raw_key:
         key_file = os.environ.get("BACKUP_KEY_FILE")
         if key_file and os.path.exists(key_file):
-            with open(key_file, "r") as f:
+            with open(key_file, encoding="utf-8") as f:
                 raw_key = f.read().strip()
 
     if not raw_key:
@@ -41,7 +42,7 @@ def get_key_bytes(key_str: str | None) -> bytes:
         sys.exit(1)
 
     raw_key = raw_key.strip()
-    # Support hex string (64 characters = 32 bytes) or raw 32 bytes
+    # Support 64-char hex string (32 bytes) or exact >= 32-byte UTF-8 secret
     if len(raw_key) == 64:
         try:
             return bytes.fromhex(raw_key)
@@ -50,8 +51,11 @@ def get_key_bytes(key_str: str | None) -> bytes:
 
     key_bytes = raw_key.encode("utf-8")
     if len(key_bytes) < 32:
-        # Zero-pad if under 32 bytes (deterministic padding)
-        key_bytes = key_bytes.ljust(32, b"\0")
+        sys.stderr.write(
+            f"ERROR: Encryption key too short ({len(key_bytes)} bytes). "
+            "Requires a 64-character hex string or at least 32 UTF-8 bytes.\n"
+        )
+        sys.exit(1)
     return key_bytes[:32]
 
 
@@ -294,11 +298,37 @@ async def _verify_relational_async(db_url: str):
     clean_url = db_url.replace("postgresql+asyncpg://", "postgresql://")
     conn = await asyncpg.connect(clean_url)
     try:
+        alembic_version = await conn.fetchval(
+            "SELECT version_num FROM alembic_version LIMIT 1;"
+        )
+        rls_stats = await conn.fetchrow(
+            """
+            SELECT
+                count(*) FILTER (WHERE c.relrowsecurity) AS rls_enabled_tables,
+                count(*) FILTER (WHERE c.relforcerowsecurity) AS rls_forced_tables
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public' AND c.relkind = 'r';
+            """
+        )
+        secdef_count = await conn.fetchval(
+            """
+            SELECT count(*)
+            FROM pg_proc p
+            JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'public' AND p.prosecdef;
+            """
+        )
+
         inst_count = await conn.fetchval("SELECT count(*) FROM institutions;")
         user_count = await conn.fetchval("SELECT count(*) FROM users;")
         att_count = await conn.fetchval("SELECT count(*) FROM attendance_records;")
         hw_count = await conn.fetchval("SELECT count(*) FROM homework_submissions;")
         exam_count = await conn.fetchval("SELECT count(*) FROM exam_results;")
+        session_count = await conn.fetchval("SELECT count(*) FROM agent_sessions;")
+        quota_count = await conn.fetchval("SELECT count(*) FROM tenant_ai_quotas;")
+        job_count = await conn.fetchval("SELECT count(*) FROM background_jobs;")
+        material_count = await conn.fetchval("SELECT count(*) FROM study_materials;")
 
         # Functional read test: fetch a sample institution
         sample_inst = await conn.fetchrow(
@@ -311,34 +341,184 @@ async def _verify_relational_async(db_url: str):
         return {
             "status": "healthy",
             "functional_query_verified": True,
+            "alembic_version": alembic_version,
+            "rls_enabled_tables": int(rls_stats["rls_enabled_tables"] or 0),
+            "rls_forced_tables": int(rls_stats["rls_forced_tables"] or 0),
+            "security_definer_functions": int(secdef_count or 0),
             "sample_institution": sample_inst_info,
             "institutions": inst_count,
             "users": user_count,
             "attendance_records": att_count,
             "homework_submissions": hw_count,
             "exam_results": exam_count,
+            "agent_sessions": session_count,
+            "tenant_ai_quotas": quota_count,
+            "background_jobs": job_count,
+            "study_materials": material_count,
         }
     finally:
         await conn.close()
 
 
+def verify_restored_ml_models(
+    models_dir: Path,
+    require_signatures: bool = False,
+) -> dict:
+    """
+    Verifies restored ML models via:
+    1. Ed25519 detached manifest signatures + artifact SHA-256 reconciliation (`app.ml.manifest`).
+    2. Deserialization (`joblib.load`) and functional test inference.
+    """
+    if not models_dir.exists():
+        return {"status": "missing"}
+
+    backend_dir = Path(__file__).resolve().parent.parent / "backend"
+    if str(backend_dir) not in sys.path:
+        sys.path.insert(0, str(backend_dir))
+
+    # Allow standalone CLI invocation from any cwd / air-gapped DR sandbox
+    # without requiring unrelated runtime API keys (Gemini, Groq, SMTP).
+    if "app.core.config" not in sys.modules:
+        for env_key, fallback_val in (
+            ("DATABASE_URL", "postgresql+asyncpg://eduintel:dr_sandbox@localhost:5433/eduintel_restore"),
+            ("JWT_SECRET_KEY", "dr-sandbox-verification-placeholder-key-not-used"),
+            ("GEMINI_API_KEY", "dr-sandbox-unused"),
+            ("GROQ_API_KEY", "dr-sandbox-unused"),
+            ("SMTP_HOST", "localhost"),
+            ("SMTP_USER", "dr-sandbox"),
+            ("SMTP_PASSWORD", "dr-sandbox"),
+            ("EMAIL_FROM", "noreply@example.local"),
+        ):
+            os.environ.setdefault(env_key, fallback_val)
+
+    manifest_checks: list[dict] = []
+    verified_artifacts: dict[str, str] = {}
+    signature_failures: list[str] = []
+
+    pub_pem = models_dir / "model_signing_public_key.pem"
+    manifest_files = sorted(models_dir.glob("*_manifest.json"))
+
+    if manifest_files:
+        if not pub_pem.is_file():
+            signature_failures.append("Missing model_signing_public_key.pem in restored models directory")
+        else:
+            from app.ml.manifest import load_public_key, load_verified_manifest_from_file
+
+            pub_key = load_public_key(key_pem_or_path=pub_pem, enforce_pinning=False)
+            for manifest_file in manifest_files:
+                sig_file = manifest_file.with_suffix(manifest_file.suffix + ".sig")
+                try:
+                    manifest_obj = load_verified_manifest_from_file(
+                        manifest_path=manifest_file,
+                        public_key=pub_key,
+                        signature_path=sig_file,
+                    )
+                    artifact_path = models_dir / manifest_obj.artifact_filename
+                    if not artifact_path.is_file():
+                        raise FileNotFoundError(f"Signed artifact missing: {artifact_path.name}")
+                    actual_sha256 = hashlib.sha256(artifact_path.read_bytes()).hexdigest().lower()
+                    if not hmac.compare_digest(actual_sha256, manifest_obj.sha256.lower()):
+                        raise ValueError(
+                            f"Artifact SHA-256 mismatch for {artifact_path.name}: "
+                            f"expected {manifest_obj.sha256.lower()}, got {actual_sha256}"
+                        )
+                    verified_artifacts[artifact_path.name] = manifest_obj.key_id
+                    manifest_checks.append(
+                        {
+                            "manifest": manifest_file.name,
+                            "artifact": manifest_obj.artifact_filename,
+                            "key_id": manifest_obj.key_id,
+                            "ed25519_verified": True,
+                            "sha256_matched": True,
+                        }
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    signature_failures.append(f"{manifest_file.name}: {exc}")
+                    manifest_checks.append(
+                        {
+                            "manifest": manifest_file.name,
+                            "ed25519_verified": False,
+                            "error": str(exc),
+                        }
+                    )
+    elif require_signatures:
+        signature_failures.append("No *_manifest.json files found to verify Ed25519 signatures")
+
+    loaded_models = []
+    for model_file in sorted(models_dir.glob("*.joblib")):
+        try:
+            mod = joblib.load(model_file)
+            functional_inference_ok = False
+            inference_sample = None
+
+            if isinstance(mod, dict) and "model" in mod and "feature_cols" in mod:
+                import pandas as pd
+
+                dummy_data = [{col: 0.5 for col in mod["feature_cols"]}]
+                df = pd.DataFrame(dummy_data)
+                pred = mod["model"].predict(df)
+                functional_inference_ok = True
+                inference_sample = (
+                    pred.tolist() if hasattr(pred, "tolist") else [int(pred[0])]
+                )
+
+            loaded_models.append(
+                {
+                    "name": model_file.name,
+                    "type": type(mod["model"]).__name__
+                    if isinstance(mod, dict) and "model" in mod
+                    else type(mod).__name__,
+                    "valid": True,
+                    "ed25519_verified": model_file.name in verified_artifacts,
+                    "functional_inference_verified": functional_inference_ok,
+                    "test_prediction": inference_sample,
+                }
+            )
+            if require_signatures and model_file.name not in verified_artifacts:
+                signature_failures.append(f"Unsigned model artifact: {model_file.name}")
+        except Exception as e:  # noqa: BLE001
+            loaded_models.append({"name": model_file.name, "error": str(e), "valid": False})
+            signature_failures.append(f"Load failure on {model_file.name}: {e}")
+
+    status = "healthy" if not signature_failures and all(m.get("valid") for m in loaded_models) else "failed"
+    return {
+        "status": status,
+        "manifest_signatures": manifest_checks,
+        "loaded": loaded_models,
+        "errors": signature_failures,
+    }
+
+
 def cmd_verify_restored_data(args):
     """
     Executes Level 4 cross-engine validation across all 4 persistence tiers:
-    1. Relational database (port 5433).
+    1. Relational database (Alembic version, FORCE RLS tables, Security Definer RPCs, domain tables).
     2. ChromaDB vectors (structural sqlite + functional PersistentClient retrieval).
     3. Uploads directory (checksum, file listing, functional read).
-    4. ML models (joblib deserialization + functional inference).
+    4. ML models (Ed25519 manifest signatures + joblib deserialization + functional inference).
     """
     results = {}
+    failures: list[str] = []
 
     # 1. Relational Validation
-    results["relational"] = asyncio.run(_verify_relational_async(args.db_url))
+    relational = asyncio.run(_verify_relational_async(args.db_url))
+    results["relational"] = relational
+    if args.expected_alembic_head and relational["alembic_version"] != args.expected_alembic_head:
+        failures.append(
+            f"Alembic head mismatch: expected '{args.expected_alembic_head}', "
+            f"got '{relational['alembic_version']}'"
+        )
+    if args.min_rls_tables and relational["rls_forced_tables"] < args.min_rls_tables:
+        failures.append(
+            f"Insufficient FORCE RLS tables: expected >= {args.min_rls_tables}, "
+            f"got {relational['rls_forced_tables']}"
+        )
 
     # 2. ChromaDB Validation (Structural + Functional)
     chroma_dir = Path(args.chroma_dir)
-    if chroma_dir.exists():
-        snap_conn = sqlite3.connect(str(chroma_dir / "chroma.sqlite3"))
+    sqlite_snap = chroma_dir / "chroma.sqlite3"
+    if chroma_dir.exists() and sqlite_snap.is_file():
+        snap_conn = sqlite3.connect(str(sqlite_snap))
         try:
             collections = [
                 r[0] for r in snap_conn.execute("SELECT name FROM collections").fetchall()
@@ -372,6 +552,8 @@ def cmd_verify_restored_data(args):
             "embeddings": emb_count,
             "sample_retrieved_doc": sample_doc,
         }
+    elif chroma_dir.exists():
+        results["chromadb"] = {"status": "empty_directory_verified", "collections": [], "embeddings": 0}
     else:
         results["chromadb"] = {"status": "missing"}
 
@@ -395,46 +577,20 @@ def cmd_verify_restored_data(args):
     else:
         results["uploads"] = {"status": "missing"}
 
-    # 4. ML Models Validation (Deserialization + Functional Inference)
-    models_dir = Path(args.models_dir)
-    loaded_models = []
-    if models_dir.exists():
-        for model_file in sorted(models_dir.glob("*.joblib")):
-            try:
-                mod = joblib.load(model_file)
-                functional_inference_ok = False
-                inference_sample = None
-
-                # Test functional inference if dictionary with model and feature_cols
-                if isinstance(mod, dict) and "model" in mod and "feature_cols" in mod:
-                    import pandas as pd
-
-                    dummy_data = [{col: 0.5 for col in mod["feature_cols"]}]
-                    df = pd.DataFrame(dummy_data)
-                    pred = mod["model"].predict(df)
-                    functional_inference_ok = True
-                    inference_sample = (
-                        pred.tolist() if hasattr(pred, "tolist") else [int(pred[0])]
-                    )
-
-                loaded_models.append(
-                    {
-                        "name": model_file.name,
-                        "type": type(mod["model"]).__name__
-                        if isinstance(mod, dict) and "model" in mod
-                        else type(mod).__name__,
-                        "valid": True,
-                        "functional_inference_verified": functional_inference_ok,
-                        "test_prediction": inference_sample,
-                    }
-                )
-            except Exception as e:  # noqa: BLE001
-                loaded_models.append({"name": model_file.name, "error": str(e), "valid": False})
-        results["ml_models"] = {"status": "healthy", "loaded": loaded_models}
-    else:
-        results["ml_models"] = {"status": "missing"}
+    # 4. ML Models Validation (Ed25519 Signatures + Deserialization + Functional Inference)
+    models_result = verify_restored_ml_models(
+        Path(args.models_dir),
+        require_signatures=args.require_ml_signatures,
+    )
+    results["ml_models"] = models_result
+    if models_result.get("errors"):
+        failures.extend(models_result["errors"])
 
     print(json.dumps(results, indent=2))
+    if failures:
+        for msg in failures:
+            sys.stderr.write(f"DR VERIFICATION FAILURE: {msg}\n")
+        sys.exit(1)
 
 
 def main():
@@ -476,6 +632,13 @@ def main():
     p_vr.add_argument("--chroma-dir", required=True, help="Restored Chroma directory")
     p_vr.add_argument("--uploads-dir", required=True, help="Restored Uploads directory")
     p_vr.add_argument("--models-dir", required=True, help="Restored Models directory")
+    p_vr.add_argument("--expected-alembic-head", default=None, help="Expected Alembic revision head")
+    p_vr.add_argument("--min-rls-tables", type=int, default=0, help="Minimum FORCE RLS tables expected")
+    p_vr.add_argument(
+        "--require-ml-signatures",
+        action="store_true",
+        help="Fail if Ed25519 manifest signatures are missing or invalid",
+    )
 
     args = parser.parse_args()
 

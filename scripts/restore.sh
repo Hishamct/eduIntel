@@ -41,7 +41,9 @@ TARGET_HOST="${RESTORE_HOST:-localhost}"
 TARGET_PORT="${RESTORE_PORT:-5433}"
 TARGET_DB="${RESTORE_DB:-eduintel_restore}"
 TARGET_USER="${RESTORE_USER:-eduintel}"
+TARGET_PASSWORD="${RESTORE_PASSWORD:-${POSTGRES_PASSWORD:-eduintel_dev}}"
 TARGET_CONTAINER="${RESTORE_CONTAINER:-eduintel-restore-sandbox}"
+MIN_RLS_TABLES="${DR_MIN_RLS_TABLES:-17}"
 SAFETY_OVERRIDE=false
 
 RESTORE_START_TIME="$(date +%s)"
@@ -172,6 +174,7 @@ if [[ ! -f "${MANIFEST_PATH}" ]]; then
 fi
 
 BACKUP_ID="$(python3 -c "import json; print(json.load(open('${MANIFEST_PATH}'))['backup_id'])")"
+MANIFEST_ALEMBIC_HEAD="$(python3 -c "import json; print(json.load(open('${MANIFEST_PATH}')).get('alembic_head', ''))")"
 MARKER_ID="$(python3 -c "import json; print(json.load(open('${MANIFEST_PATH}'))['transaction_marker']['marker_id'])")"
 MARKER_CREATED_AT="$(python3 -c "import json; print(json.load(open('${MANIFEST_PATH}'))['transaction_marker']['created_at'])")"
 DUMP_EXPECTED_SHA256="$(python3 -c "import json; print(json.load(open('${MANIFEST_PATH}'))['components']['database']['sha256'])")"
@@ -192,37 +195,59 @@ if ! docker ps --format '{{.Names}}' | grep -q "^${TARGET_CONTAINER}$"; then
     log_info "Spinning up fresh disposable sandbox container '${TARGET_CONTAINER}' on port ${TARGET_PORT}..."
     docker rm -f "${TARGET_CONTAINER}" 2>/dev/null || true
     docker run -d --name "${TARGET_CONTAINER}" \
-        -p "${TARGET_PORT}:5432" \
+        -p "127.0.0.1:${TARGET_PORT}:5432" \
         -e POSTGRES_USER="${TARGET_USER}" \
-        -e POSTGRES_PASSWORD=eduintel_dev \
+        -e POSTGRES_PASSWORD="${TARGET_PASSWORD}" \
         -e POSTGRES_DB="${TARGET_DB}" \
         postgres:16 > /dev/null
 
     # Wait for container PostgreSQL to be fully ready and accepting connections
     for i in {1..30}; do
-        if docker exec "${TARGET_CONTAINER}" psql -U "${TARGET_USER}" -d postgres -c "SELECT 1;" >/dev/null 2>&1; then
+        if docker exec -e PGPASSWORD="${TARGET_PASSWORD}" "${TARGET_CONTAINER}" psql -U "${TARGET_USER}" -d postgres -c "SELECT 1;" >/dev/null 2>&1; then
             break
         fi
         sleep 0.5
     done
 fi
 
-# Reset target database to virgin state
-docker exec "${TARGET_CONTAINER}" psql -U "${TARGET_USER}" -d postgres -c "DROP DATABASE IF EXISTS ${TARGET_DB} WITH (FORCE);" > /dev/null
-docker exec "${TARGET_CONTAINER}" psql -U "${TARGET_USER}" -d postgres -c "CREATE DATABASE ${TARGET_DB};" > /dev/null
-log_success "Clean target sandbox database '${TARGET_DB}' created on port ${TARGET_PORT}."
+# Reset target database to virgin state and ensure least-privilege cluster roles exist idempotently
+docker exec -e PGPASSWORD="${TARGET_PASSWORD}" "${TARGET_CONTAINER}" psql -U "${TARGET_USER}" -d postgres -c "DROP DATABASE IF EXISTS ${TARGET_DB} WITH (FORCE);" > /dev/null
+docker exec -e PGPASSWORD="${TARGET_PASSWORD}" "${TARGET_CONTAINER}" psql -U "${TARGET_USER}" -d postgres -c "CREATE DATABASE ${TARGET_DB};" > /dev/null
+docker exec -e PGPASSWORD="${TARGET_PASSWORD}" "${TARGET_CONTAINER}" psql -U "${TARGET_USER}" -d "${TARGET_DB}" -c "
+DO \$\$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'eduintel_app') THEN
+        CREATE ROLE eduintel_app NOLOGIN NOBYPASSRLS;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'eduintel_job_definer') THEN
+        CREATE ROLE eduintel_job_definer NOLOGIN;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'eduintel_dispatcher') THEN
+        CREATE ROLE eduintel_dispatcher NOLOGIN;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'eduintel_worker') THEN
+        CREATE ROLE eduintel_worker NOLOGIN;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'eduintel_reaper') THEN
+        CREATE ROLE eduintel_reaper NOLOGIN;
+    END IF;
+END \$\$;
+" > /dev/null
+log_success "Clean target sandbox database '${TARGET_DB}' & cluster roles created on port ${TARGET_PORT}."
 
 # ------------------------------------------------------------------------------
 # 7. Restore PostgreSQL Custom Dump (-Fc)
 # ------------------------------------------------------------------------------
 log_info "5. Restoring relational database from custom dump using pg_restore..."
 docker cp "${DUMP_PATH}" "${TARGET_CONTAINER}:/tmp/restore.dump"
-docker exec "${TARGET_CONTAINER}" pg_restore -U "${TARGET_USER}" -d "${TARGET_DB}" --no-owner --no-acl /tmp/restore.dump >/dev/null 2>&1 || true
+docker exec -e PGPASSWORD="${TARGET_PASSWORD}" "${TARGET_CONTAINER}" pg_restore -U "${TARGET_USER}" -d "${TARGET_DB}" --no-owner --no-acl /tmp/restore.dump >/dev/null 2>&1 || true
 docker exec "${TARGET_CONTAINER}" rm -f /tmp/restore.dump
 
-RESTORE_TABLE_COUNT=$(docker exec "${TARGET_CONTAINER}" psql -U "${TARGET_USER}" -d "${TARGET_DB}" -t -A -c \
+RESTORE_TABLE_COUNT=$(docker exec -e PGPASSWORD="${TARGET_PASSWORD}" "${TARGET_CONTAINER}" psql -U "${TARGET_USER}" -d "${TARGET_DB}" -t -A -c \
     "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name != 'alembic_version';")
-log_success "Relational database restored: ${RESTORE_TABLE_COUNT} application tables in target."
+RESTORED_ALEMBIC_HEAD=$(docker exec -e PGPASSWORD="${TARGET_PASSWORD}" "${TARGET_CONTAINER}" psql -U "${TARGET_USER}" -d "${TARGET_DB}" -t -A -c \
+    "SELECT version_num FROM alembic_version LIMIT 1;" | tr -d '[:space:]')
+log_success "Relational database restored: ${RESTORE_TABLE_COUNT} application tables (alembic_version=${RESTORED_ALEMBIC_HEAD})."
 
 # ------------------------------------------------------------------------------
 # 8. Restore Auxiliary Stores (ChromaDB, Uploads, Models)
@@ -241,7 +266,7 @@ log_success "Auxiliary datastores restored into ${SANDBOX_RESTORE_DIR}"
 # 9. Verify Transaction Marker & Calculate Empirical RPO (Safeguard 5)
 # ------------------------------------------------------------------------------
 log_info "7. Verifying workload-grounded transaction marker in restored database..."
-RESTORE_DB_URL="postgresql://${TARGET_USER}:eduintel_dev@localhost:${TARGET_PORT}/${TARGET_DB}"
+RESTORE_DB_URL="postgresql://${TARGET_USER}:${TARGET_PASSWORD}@${TARGET_HOST}:${TARGET_PORT}/${TARGET_DB}"
 MARKER_VERIFY_JSON="$("${PYTHON_BIN}" "${DR_HELPER}" verify-marker --db-url "${RESTORE_DB_URL}" --marker-id "${MARKER_ID}")"
 log_success "Transaction marker verified: ${MARKER_VERIFY_JSON}"
 
@@ -258,12 +283,23 @@ RTO_SECONDS=$(( RESTORE_END_TIME - RESTORE_START_TIME ))
 # ------------------------------------------------------------------------------
 # 10. Level 4 Cross-Engine Integration Validation (Safeguard 5)
 # ------------------------------------------------------------------------------
-log_info "8. Executing Level 4 Cross-Engine Integration Drill..."
+log_info "8. Executing Level 4 Cross-Engine Integration Drill (RLS, Alembic, Ed25519 ML, Chroma)..."
+ALEMBIC_FLAG_ARG=()
+if [[ -n "${MANIFEST_ALEMBIC_HEAD:-}" && "${MANIFEST_ALEMBIC_HEAD}" != "unknown" ]]; then
+    ALEMBIC_FLAG_ARG=(--expected-alembic-head "${MANIFEST_ALEMBIC_HEAD}")
+fi
+REQUIRE_ML_SIG_ARG=()
+if ls "${SANDBOX_RESTORE_DIR}/ml_models"/*_manifest.json >/dev/null 2>&1; then
+    REQUIRE_ML_SIG_ARG=(--require-ml-signatures)
+fi
 VALIDATION_REPORT="$("${PYTHON_BIN}" "${DR_HELPER}" verify-restored-data \
     --db-url "${RESTORE_DB_URL}" \
     --chroma-dir "${SANDBOX_RESTORE_DIR}/chromadb" \
     --uploads-dir "${SANDBOX_RESTORE_DIR}/uploads" \
-    --models-dir "${SANDBOX_RESTORE_DIR}/ml_models")"
+    --models-dir "${SANDBOX_RESTORE_DIR}/ml_models" \
+    --min-rls-tables "${MIN_RLS_TABLES}" \
+    "${ALEMBIC_FLAG_ARG[@]}" \
+    "${REQUIRE_ML_SIG_ARG[@]}")"
 
 echo "${VALIDATION_REPORT}"
 
