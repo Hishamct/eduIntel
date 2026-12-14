@@ -138,21 +138,27 @@ class RedisManager:
         self._last_check_timestamp: float = 0.0
         self._init_lock = asyncio.Lock()
         self._bound_loop: asyncio.AbstractEventLoop | None = None
+        self._lock_loop: asyncio.AbstractEventLoop | None = None
         self._closed_loop: asyncio.AbstractEventLoop | None = None
         self._is_closed: bool = False
         self._recovery_cooldown_seconds: float = 1.0
 
     def _ensure_loop_affinity(self) -> None:
         """
-        Resets stale pool/client handles if called from a different or closed
-        asyncio event loop (e.g., function-scoped async test loops or worker forks).
+        Resets stale pool/client handles and asyncio.Lock if called from a different
+        or closed asyncio event loop (e.g., function-scoped async test loops or worker forks).
         """
         try:
             running_loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        if self._bound_loop is not None and (
-            self._bound_loop is not running_loop or self._bound_loop.is_closed()
+        lock_loop = self._lock_loop or getattr(self._init_lock, "_loop", None)
+        if (
+            self._bound_loop is not None
+            and (self._bound_loop is not running_loop or self._bound_loop.is_closed())
+        ) or (
+            lock_loop is not None
+            and (lock_loop is not running_loop or lock_loop.is_closed())
         ):
             self._pool = None
             self._client = None
@@ -161,6 +167,9 @@ class RedisManager:
             self._last_check_timestamp = 0.0
             self._init_lock = asyncio.Lock()
             self._bound_loop = None
+            self._lock_loop = running_loop
+        elif self._lock_loop is None:
+            self._lock_loop = running_loop
         if self._is_closed and self._closed_loop is not None and (
             self._closed_loop is not running_loop or self._closed_loop.is_closed()
         ):
@@ -289,6 +298,7 @@ class RedisManager:
         Attempts a bounded liveness probe to recover from degraded state.
         Throttled to avoid overwhelming logs or connection attempts during persistent outages.
         """
+        self._ensure_loop_affinity()
         now = time.monotonic()
         if (now - self._last_check_timestamp) < self._recovery_cooldown_seconds:
             return False

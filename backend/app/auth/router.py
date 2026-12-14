@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+import contextlib
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import service
@@ -8,6 +10,7 @@ from app.auth.schemas import (
     PasswordResetRequest,
     TokenResponse,
 )
+from app.auth.security import decode_access_token
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.rate_limiter import (
@@ -15,6 +18,7 @@ from app.core.rate_limiter import (
     password_reset_confirm_limiter,
     password_reset_limiter,
 )
+from app.realtime.manager import websocket_manager
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -70,10 +74,27 @@ async def login(
 
 
 @router.post("/logout", status_code=status.HTTP_200_OK)
-async def logout(response: Response):
+async def logout(request: Request, response: Response):
     """
-    Clears the HttpOnly authentication cookie with matching security flags.
+    Clears the HttpOnly authentication cookie with matching security flags
+    and immediately closes active WebSocket sessions belonging to the user.
     """
+    raw_token = request.cookies.get(settings.AUTH_COOKIE_NAME)
+    if not raw_token:
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            raw_token = auth_header[7:].strip()
+
+    if raw_token:
+        with contextlib.suppress(Exception):
+            payload = decode_access_token(raw_token)
+            user_id = payload.get("sub")
+            if user_id:
+                await websocket_manager.revoke_user_connections(
+                    str(user_id),
+                    reason="User logged out",
+                )
+
     secure_flag = (
         settings.AUTH_COOKIE_SECURE
         if settings.AUTH_COOKIE_SECURE is not None
