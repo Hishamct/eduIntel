@@ -29,6 +29,8 @@ from app.observability.quota import (
 from app.ocr import service as ocr_service
 from app.rag.client import get_study_materials_collection
 from app.rag.service import ingest_study_material
+from app.realtime.pubsub import publish_user_event
+from app.realtime.schemas import build_rag_progress_envelope
 from app.teacher.models import StudyMaterial
 
 logger = logging.getLogger("app.rag.jobs")
@@ -53,6 +55,48 @@ def _cleanup_material_vectors(material_id: str, institution_id: str) -> None:
         collection.delete(where={"$and": [{"material_id": str(material_id)}, {"institution_id": str(institution_id)}]})
     except Exception as exc:
         logger.warning("Failed to clean up orphaned vectors for material_id=%s: %s", material_id, exc)
+
+
+async def _emit_rag_progress(
+    *,
+    institution_id: uuid.UUID,
+    user_id: uuid.UUID | None,
+    material_id: str,
+    job_id: uuid.UUID,
+    status: str,
+    stage: str,
+    chunk_count: int | None = None,
+    subject: str | None = None,
+    title: str | None = None,
+    error: str | None = None,
+) -> None:
+    """Best-effort fail-soft live `rag.progress` push strictly after PG commit."""
+    if not user_id:
+        return
+    try:
+        envelope = build_rag_progress_envelope(
+            material_id=material_id,
+            job_id=str(job_id),
+            status=status,
+            stage=stage,
+            chunk_count=chunk_count,
+            subject=subject,
+            title=title,
+            error=error,
+        )
+        await publish_user_event(
+            user_id=str(user_id),
+            institution_id=str(institution_id),
+            envelope=envelope,
+            origin_worker_id="arq-rag-worker",
+        )
+    except Exception as exc:
+        logger.debug(
+            "Fail-soft skipped rag.progress push material_id=%s status=%s: %s",
+            material_id,
+            status,
+            exc,
+        )
 
 
 async def _extract_text_from_file(file_path: str, content_type: str | None) -> tuple[str | None, str | None]:
@@ -111,6 +155,17 @@ async def handle_rag_ingest_study_material(ctx: JobExecutionContext) -> dict[str
         material.ingestion_error = None
         await session.flush()
 
+    await _emit_rag_progress(
+        institution_id=ctx.institution_id,
+        user_id=teacher_id,
+        material_id=material_id_str,
+        job_id=ctx.job_id,
+        status="PROCESSING",
+        stage="extracting",
+        subject=subject,
+        title=title,
+    )
+
     try:
         # Phase 2: Decoupled extraction & ChromaDB embedding (0 DB connections held on ctx)
         if not extracted_text:
@@ -130,6 +185,16 @@ async def handle_rag_ingest_study_material(ctx: JobExecutionContext) -> dict[str
                     mat.ingestion_status = "SKIPPED"
                     mat.extraction_method = extraction_method
                     await session.flush()
+            await _emit_rag_progress(
+                institution_id=ctx.institution_id,
+                user_id=teacher_id,
+                material_id=material_id_str,
+                job_id=ctx.job_id,
+                status="SKIPPED",
+                stage="no_text",
+                subject=subject,
+                title=title,
+            )
             return {"ingested": False, "status": "SKIPPED", "reason": "no extracted text available"}
 
         metered_ctx = None
@@ -185,7 +250,19 @@ async def handle_rag_ingest_study_material(ctx: JobExecutionContext) -> dict[str
             else:
                 mat.ingestion_status = "SKIPPED"
             await session.flush()
+            final_status = mat.ingestion_status
 
+        await _emit_rag_progress(
+            institution_id=ctx.institution_id,
+            user_id=teacher_id,
+            material_id=material_id_str,
+            job_id=ctx.job_id,
+            status=final_status,
+            stage="indexed" if final_status == "COMPLETED" else "empty_chunks",
+            chunk_count=ingest_result.get("chunk_count"),
+            subject=subject,
+            title=title,
+        )
         return ingest_result
 
     except Exception as exc:
@@ -214,6 +291,18 @@ async def handle_rag_ingest_study_material(ctx: JobExecutionContext) -> dict[str
                         f"{type(exc).__name__}: {exc}"
                     )[:500]
                 await session.flush()
+
+        await _emit_rag_progress(
+            institution_id=ctx.institution_id,
+            user_id=teacher_id,
+            material_id=material_id_str,
+            job_id=ctx.job_id,
+            status="FAILED" if is_final_attempt else "QUEUED",
+            stage="failed" if is_final_attempt else "retry_scheduled",
+            subject=subject,
+            title=title,
+            error=f"{type(exc).__name__}: {exc}",
+        )
 
         if is_permanent and not isinstance(exc, NonRetryableJobError):
             raise NonRetryableJobError(f"{type(exc).__name__}: {exc}") from exc

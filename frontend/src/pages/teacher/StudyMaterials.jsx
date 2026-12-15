@@ -3,6 +3,8 @@ import { useNavigate } from "react-router-dom";
 import { Sidebar, TopBar, DataTable, FileDropzone, StatusBadge } from "../../components/ui";
 import { logout } from "../../api/auth";
 import apiClient from "../../api/client";
+import { WS_EVENT_TYPES } from "../../realtime/protocol";
+import { useWebSocket } from "../../realtime/useWebSocket";
 
 const DEFAULT_MATERIALS = [
   {
@@ -92,6 +94,7 @@ export default function StudyMaterials() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const navigate = useNavigate();
+  const { isConnected: isWsConnected, subscribe } = useWebSocket();
 
   const fetchMaterials = useCallback(async () => {
     try {
@@ -109,15 +112,43 @@ export default function StudyMaterials() {
   }, [fetchMaterials]);
 
   useEffect(() => {
+    return subscribe(WS_EVENT_TYPES.RAG_PROGRESS, (envelope) => {
+      const payload = envelope?.payload;
+      if (!payload || !payload.material_id || !payload.status) return;
+
+      const targetId = String(payload.material_id);
+      const nextStatus = String(payload.status);
+      const nextError = payload.error ? String(payload.error) : null;
+
+      const applyProgress = (item) =>
+        item && String(item.id) === targetId
+          ? {
+              ...item,
+              ingestionStatus: nextStatus,
+              ingestionError:
+                nextStatus === "COMPLETED" ? null : (nextError ?? item.ingestionError),
+            }
+          : item;
+
+      setMaterials((prev) => prev.map(applyProgress));
+      setSelectedMaterial((prev) => applyProgress(prev));
+
+      if (["COMPLETED", "FAILED", "SKIPPED"].includes(nextStatus)) {
+        fetchMaterials();
+      }
+    });
+  }, [subscribe, fetchMaterials]);
+
+  useEffect(() => {
     const hasPendingIngestion = materials.some((m) =>
       ["PENDING", "QUEUED", "PROCESSING"].includes(m.ingestionStatus)
     );
-    if (!hasPendingIngestion) return undefined;
+    if (!hasPendingIngestion || isWsConnected) return undefined;
     const timer = setInterval(() => {
       fetchMaterials();
     }, 3000);
     return () => clearInterval(timer);
-  }, [materials, fetchMaterials]);
+  }, [materials, fetchMaterials, isWsConnected]);
 
   const handleProfileSelect = (itemId) => {
     if (itemId === "logout") {

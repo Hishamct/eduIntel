@@ -22,6 +22,7 @@ from sqlalchemy.orm import selectinload
 from app.core.config import settings
 from app.jobs.models import BackgroundJob, JobOutbox, JobStatus, OutboxStatus
 from app.jobs.registry import job_registry
+from app.observability.otel import get_tracer, inject_trace_context
 
 
 class JobNotFoundError(Exception):
@@ -64,17 +65,30 @@ async def enqueue_job(
         else (definition.backoff_base_seconds if definition else settings.JOB_BACKOFF_BASE_SECONDS)
     )
     resolved_payload = dict(payload or {})
+    if created_by_user_id is not None and "_notify_user_id" not in resolved_payload:
+        resolved_payload["_notify_user_id"] = str(created_by_user_id)
+    telemetry_carrier = inject_trace_context()
+    if telemetry_carrier and "_telemetry" not in resolved_payload:
+        resolved_payload["_telemetry"] = telemetry_carrier
 
-    if idempotency_key:
-        existing_stmt = select(BackgroundJob).where(
-            BackgroundJob.institution_id == institution_id,
-            BackgroundJob.job_type == normalized_type,
-            BackgroundJob.idempotency_key == idempotency_key,
-            BackgroundJob.status.notin_((JobStatus.FAILED.value, JobStatus.CANCELLED.value)),
-        )
-        existing = (await db.execute(existing_stmt)).scalars().first()
-        if existing is not None:
-            return existing
+    tracer = get_tracer("app.jobs.enqueue")
+    with tracer.start_as_current_span(
+        f"jobs.enqueue.{normalized_type}",
+        attributes={
+            "job.type": normalized_type,
+            "institution.id": str(institution_id),
+        },
+    ):
+        if idempotency_key:
+            existing_stmt = select(BackgroundJob).where(
+                BackgroundJob.institution_id == institution_id,
+                BackgroundJob.job_type == normalized_type,
+                BackgroundJob.idempotency_key == idempotency_key,
+                BackgroundJob.status.notin_((JobStatus.FAILED.value, JobStatus.CANCELLED.value)),
+            )
+            existing = (await db.execute(existing_stmt)).scalars().first()
+            if existing is not None:
+                return existing
 
     job = BackgroundJob(
         id=uuid.uuid4(),
