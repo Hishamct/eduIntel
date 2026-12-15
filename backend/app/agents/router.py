@@ -141,12 +141,14 @@ def resolve_client_turn_id(
     return clean_body or clean_header or str(uuid.uuid4())
 
 
-def _resolve_effective_store(request: Request, store: AbstractSessionStore) -> AbstractSessionStore:
+def _resolve_effective_store(request_or_app: Any, store: AbstractSessionStore) -> AbstractSessionStore:
     """Supports mock-db unit test fixtures when running in non-production environments."""
+    app_obj = getattr(request_or_app, "app", request_or_app)
+    overrides = getattr(app_obj, "dependency_overrides", {}) or {}
     if (
         settings.ENVIRONMENT != "production"
-        and get_session_store not in request.app.dependency_overrides
-        and get_db in request.app.dependency_overrides
+        and get_session_store not in overrides
+        and get_db in overrides
     ):
         return get_shared_in_memory_store()
     return store
@@ -287,7 +289,8 @@ async def _checkout_portal_lease(
 
 async def _log_portal_telemetry(
     *,
-    request: Request,
+    request: Request | None = None,
+    app_obj: Any = None,
     institution_id: uuid.UUID,
     user_id: uuid.UUID,
     session_id_raw: str,
@@ -296,33 +299,65 @@ async def _log_portal_telemetry(
     result: dict[str, Any],
     is_blocked: bool,
 ) -> None:
-    """Shared best-effort telemetry persistence for portal chat & stream routes."""
+    """Shared best-effort telemetry persistence for portal HTTP, SSE, and WebSocket routes."""
+    resolved_app = app_obj if app_obj is not None else getattr(request, "app", None)
+    overrides = getattr(resolved_app, "dependency_overrides", {}) or {}
     try:
-        if settings.ENVIRONMENT != "production" and get_db in request.app.dependency_overrides:
-            mock_db = request.app.dependency_overrides[get_db]()
-            await log_ai_query(
-                db=mock_db,
-                user_id=user_id,
-                endpoint="portal-assistant/chat",
-                query_text=query_text,
-                was_blocked=is_blocked,
-                block_reason=result.get("block_reason"),
-                institution_id=institution_id,
-            )
-            await log_llm_usage(
-                db=mock_db,
-                endpoint="portal-assistant/generate",
-                usage=result.get("llm_usage"),
-                institution_id=institution_id,
-            )
-            await log_agent_trace(
-                db=mock_db,
-                trace_id=result["trace_id"],
-                agent_name="portal-assistant",
-                session_id=session_id_raw,
-                trace_steps=result.get("trace_steps", []),
-                institution_id=institution_id,
-            )
+        if settings.ENVIRONMENT != "production" and get_db in overrides:
+            dep_val = overrides[get_db]()
+            if inspect.isasyncgen(dep_val):
+                try:
+                    mock_db = await anext(dep_val)
+                    await log_ai_query(
+                        db=mock_db,
+                        user_id=user_id,
+                        endpoint="portal-assistant/chat",
+                        query_text=query_text,
+                        was_blocked=is_blocked,
+                        block_reason=result.get("block_reason"),
+                        institution_id=institution_id,
+                    )
+                    await log_llm_usage(
+                        db=mock_db,
+                        endpoint="portal-assistant/generate",
+                        usage=result.get("llm_usage"),
+                        institution_id=institution_id,
+                    )
+                    await log_agent_trace(
+                        db=mock_db,
+                        trace_id=result["trace_id"],
+                        agent_name="portal-assistant",
+                        session_id=session_id_raw,
+                        trace_steps=result.get("trace_steps", []),
+                        institution_id=institution_id,
+                    )
+                finally:
+                    await dep_val.aclose()
+            else:
+                mock_db = await dep_val if inspect.isawaitable(dep_val) else dep_val
+                await log_ai_query(
+                    db=mock_db,
+                    user_id=user_id,
+                    endpoint="portal-assistant/chat",
+                    query_text=query_text,
+                    was_blocked=is_blocked,
+                    block_reason=result.get("block_reason"),
+                    institution_id=institution_id,
+                )
+                await log_llm_usage(
+                    db=mock_db,
+                    endpoint="portal-assistant/generate",
+                    usage=result.get("llm_usage"),
+                    institution_id=institution_id,
+                )
+                await log_agent_trace(
+                    db=mock_db,
+                    trace_id=result["trace_id"],
+                    agent_name="portal-assistant",
+                    session_id=session_id_raw,
+                    trace_steps=result.get("trace_steps", []),
+                    institution_id=institution_id,
+                )
         else:
             async with tenant_session_scope(institution_id) as db:
                 await log_ai_query(
