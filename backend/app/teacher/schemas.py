@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
@@ -77,3 +78,23 @@ class StudentListItem(BaseModel):
     grade: str | None
     section: str | None
     roll_number: str | None
+
+
+class AttendanceMarkCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    student_id: UUID
+    class_section: str
+    date: date
+    status: Literal["present", "absent", "late"]
+
+
+class AttendanceMarkRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    student_id: UUID
+    class_section: str
+    date: date
+    status: str
+    alert_sent: bool = False

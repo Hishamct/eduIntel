@@ -2,7 +2,7 @@ import logging
 import uuid
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.admin.schemas import (
@@ -37,6 +37,11 @@ from app.admin.service import (
 )
 from app.auth.schemas import UserResponse
 from app.core.tenant import TenantContext, get_tenant_db, require_tenant_role
+from app.notifications.service import (
+    create_user_notifications,
+    dispatch_notifications_fail_soft,
+    resolve_section_student_ids,
+)
 from app.users.dependencies import require_role
 from app.users.models import User
 
@@ -68,6 +73,7 @@ async def admin_dashboard(
 @router.post("/timetable", response_model=TimetableEntryRead)
 async def post_timetable_entry(
     payload: TimetableEntryCreate,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(require_role("admin")),
     tenant: TenantContext = Depends(require_tenant_role("admin")),
     db: AsyncSession = Depends(get_tenant_db),
@@ -82,6 +88,30 @@ async def post_timetable_entry(
         teacher_id=payload.teacher_id,
         institution_id=tenant.institution_id,
     )
+    section_students = await resolve_section_student_ids(
+        db,
+        institution_id=tenant.institution_id,
+        class_section=payload.class_section,
+    )
+    recipients = [payload.teacher_id, *section_students]
+    items = await create_user_notifications(
+        db,
+        institution_id=tenant.institution_id,
+        recipient_user_ids=recipients,
+        actor_user_id=current_user.id,
+        category="timetable",
+        title=f"Timetable Update: {payload.class_section} ({payload.subject})",
+        body=f"{payload.subject} scheduled on {payload.day_of_week}, Period {payload.period} for {payload.class_section}.",
+        metadata={
+            "timetable_id": str(entry.id),
+            "class_section": payload.class_section,
+            "day_of_week": payload.day_of_week,
+            "period": payload.period,
+        },
+        idempotency_key_prefix=f"timetable:{entry.id}",
+    )
+    if items:
+        background_tasks.add_task(dispatch_notifications_fail_soft, items)
     return entry
 
 
