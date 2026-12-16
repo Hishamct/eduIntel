@@ -295,7 +295,7 @@ jobs:
             -e SMTP_USER=ci \
             -e SMTP_PASSWORD=ci \
             -e EMAIL_FROM=ci@localhost.test \
-            eduintel-backend:ci python -c "import re2, sys, time; from app.guardrails import redos_guard as rg; assert rg.HAVE_RE2 is True; assert 're2' in sys.modules; rg.validate_patterns_at_startup(); t0 = time.perf_counter(); res = rg.safe_regex_search(r'(a+)+$', 'a' * 5000 + '!'); ms = (time.perf_counter() - t0) * 1000.0; assert res is False and ms < 100.0, ms; print(f'CI Container RE2 OK: {ms:.3f}ms')"
+            eduintel-backend:ci python -c "import re2, sys, time; from app.guardrails import redos_guard as rg; assert rg.HAVE_RE2 is True; assert 're2' in sys.modules; rg.validate_patterns_at_startup(); t0 = time.perf_counter(); res = rg.safe_regex_search(r'(a+)+$', 'a' * 5000 + '!'); ms = (time.perf_counter() - t0) * 1000.0; assert res.matched is False and res.timed_out is False and ms < 100.0, (res, ms); print(f'CI Container RE2 OK: {ms:.3f}ms')"
 
       - name: Verify Caddy Edge Configs & Built SPA Bundle
         run: |
