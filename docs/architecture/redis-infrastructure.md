@@ -147,3 +147,4 @@ The general application health check `GET /health` tests core web server livenes
 | **Eviction Policy** | `noeviction` | `noeviction` (crucial: queue tasks must never be silently dropped under memory pressure) |
 | **Persistence** | AOF everysec | AOF everysec + periodic RDB snapshots for rapid disaster recovery |
 | **Connection Pooling** | 20 connections per uvicorn worker | Sized proportionally to worker concurrency and max client limits (`maxclients`) |
+| **WS Pub/Sub & Presence (Phase 9 Step 9.3)** | 1 dedicated `socket_timeout=None` `PSUBSCRIBE` client + `PEXPIRE` ZSET presence | Isolated non-timeout subscriber per API pod + `eduintel:{env}:{inst}:ws_presence:*` TTL-bounded ZSETs + fail-soft local fallback |

@@ -68,6 +68,7 @@ Study material PDF parsing, OCR extraction, semantic chunking, and vector indexi
    - Requests batch vectors via `embed_contents_with_resilience` and upserts into `study_materials` in ChromaDB.
    - Transient failures preserve `QUEUED`/`RETRYING` backoff progression across intermediate attempts; terminal failures (`NonRetryableJobError` or exhausted `max_attempts`) record `FAILED` with sanitized `ingestion_error`.
    - If the material is deleted mid-flight (`DELETION_PENDING` or removed), the worker aborts and purges orphan vector chunks safely.
+   - **Real-Time Ingestion Status Push (Phase 9 Step 9.5):** Strictly *after* each `_scoped_session` transaction commits (`PROCESSING`, `SKIPPED`, `COMPLETED`, `QUEUED` retry, `FAILED`), [`rag/jobs.py`](file:///home/dell/projects/eduIntel/backend/app/rag/jobs.py) pushes a fail-soft `rag.progress` frame to the uploading teacher via `publish_user_event()`, driving live badge updates in [`StudyMaterials.jsx`](file:///home/dell/projects/eduIntel/frontend/src/pages/teacher/StudyMaterials.jsx) with automatic 3-second polling fallback when WebSocket is disconnected.
 
 ---
 
@@ -131,4 +132,10 @@ To continuously monitor generation quality in production:
 ## 7. Quota Scoping & Bounded Generation
 
 All RAG retrieval queries dispatched to `/rag/query` or via agent workflows invoke `QuotaIntegrationService` under category `RAG_QUERY`. Tokens are pre-reserved against `tenant_ai_quotas` and settled upon completion with replacements of estimated reservations by actual provider telemetry.
+
+---
+
+## 8. Phase 7 Langfuse RAG & AI Retrieval Telemetry (Step 7.4)
+
+`backend/app/rag/service.py::retrieve_and_generate()` emits privacy-safe retrieval spans (`app/observability/langfuse.py`) capturing `collection_name`, `retrieved_count`, cosine distance bounds (`min_distance`, `mean_distance`), `socratic_mode`, `guardrail_blocked`, and `indirect_injection_omitted`, linked cleanly via OTel `trace_id` and `X-Correlation-ID`. Raw query text is omitted by default (`LANGFUSE_LOG_CONTENT=False`) and double-redacted whenever explicitly enabled. `publish_benchmark_scores_to_langfuse()` exports offline benchmark metrics (`rag.hit_rate_at_3`, `rag.mean_reciprocal_rank`, `rag.clean_isolation_pass_rate`) when active.
 

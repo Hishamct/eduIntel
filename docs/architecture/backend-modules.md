@@ -213,13 +213,19 @@ These modules encapsulate document parsing, machine learning inference, vector r
   - `prompt_injection.py`: Heuristic scanner detecting jailbreak attempts, role-play overrides, and system prompt tampering.
   - `anti_cheating.py`: Educational guardrail intercepting direct answer queries and enforcing Socratic pedagogical redirection.
 
-### 5.2. `observability` — Telemetry, FinOps & Worker Health
+### 5.2. `observability` — Telemetry, Tracing, Logging & FinOps
 - **Directory**: [`backend/app/observability/`](file:///home/dell/projects/eduIntel/backend/app/observability/)
 - **Key Files**:
+  - `logging.py`: Phase 7.1 validated `X-Correlation-ID` contextvars, `CorrelationContextFilter` (injecting `trace_id`/`span_id`), secret/JWT redaction, and `JsonLogFormatter` / `TextContextFormatter`.
+  - `langfuse.py`: Phase 7.4 PII-scrubbed AI & RAG observability (`InMemoryLangfuseExporter` / `SDKLangfuseAdapter`, `record_llm_generation`, `record_rag_retrieval`, `record_agent_node_span`, `record_eval_score`) linking LLM fallbacks, RAG distances, and INR cost estimates cleanly to OTel `trace_id`s.
+  - `metrics.py`: Phase 7.2 thread-safe low-cardinality Prometheus 0.0.4 registry (`eduintel_http_*`, `eduintel_db_pool_*`, `eduintel_redis_*`, `eduintel_coordination_*`, `eduintel_circuit_breaker_*`, `eduintel_ai_*`) and `PrometheusWorkerSink`.
+  - `otel.py`: Phase 7.1 OpenTelemetry `TracerProvider` lifecycle, W3C `TraceContextTextMapPropagator`, literal-stripped SQLAlchemy cursor span instrumentation, and `OTelWorkerTelemetrySink` (`WorkerTelemetrySink` bridge).
+  - `sentry.py`: Phase 7.3 PII-scrubbed Sentry SDK error monitoring across FastAPI and background daemons (`SentryWorkerSink`), reusing guardrail PII redaction and log secret masking.
   - `router.py`: Exposes admin-only `GET /observability/llm-usage-summary`, `GET /observability/agent-traces/summary`, `GET /observability/agent-traces/{trace_id}`, and `GET /observability/jobs/summary`.
-  - `service.py`: Computes LLM token usage summaries, agent trace summaries, and tenant-scoped background job latency percentiles, throughput, and sanitized DLQ metrics (`get_job_observability_summary`).
+  - `service.py`: Computes consolidated single-pass LLM token usage summaries (`8 -> 4` SQL queries), agent trace summaries, and tenant-scoped background job latency percentiles, throughput, and sanitized DLQ metrics (`get_job_observability_summary`, `8 -> 6` SQL queries).
+  - `perf_benchmark_results.json`: Baseline PG16 `EXPLAIN (ANALYZE, BUFFERS)` query execution snapshot generated via `backend/scripts/perf_explain_benchmark.py`.
   - `schemas.py`: Response models (`JobObservabilitySummaryResponse`) enforcing sanitized field projection.
-  - `tracing.py`: Records LangGraph execution trajectories (`traced_node`) persisted in `agent_trace_logs`.
+  - `tracing.py`: Decorates LangGraph agent nodes (`traced_node`) with both `agent_trace_logs` step state and OpenTelemetry child spans (`langgraph.node.<name>`).
   - `models.py` & `quota/`: SQLAlchemy models and dual-ledger FinOps engine (`MeteredAIService`, `QuotaReconciliationSweeper`).
 
 ### 5.3. `jobs` — Transactional Outbox & Background Workers (Phase 6)
@@ -233,7 +239,24 @@ These modules encapsulate document parsing, machine learning inference, vector r
   - `crypto.py` & `email.py`: HKDF + AES-256-GCM encrypted email envelopes with post-delivery payload scrubbing.
   - `router.py`: Tenant-scoped `GET /jobs/{job_id}` and `POST /jobs/{job_id}/cancel`.
 
-### 5.4. `gateway` — External Boundary
+### 5.4. `realtime`, `exams` & `notifications` — Real-Time WebSockets, Live Assessments & Notifications (Phase 9 Steps 9.1–9.8)
+- **Directories**: [`backend/app/realtime/`](file:///home/dell/projects/eduIntel/backend/app/realtime/), [`backend/app/exams/`](file:///home/dell/projects/eduIntel/backend/app/exams/), and [`backend/app/notifications/`](file:///home/dell/projects/eduIntel/backend/app/notifications/)
+- **Key Files**:
+  - `notifications/models.py`, `schemas.py`, `service.py`, `router.py`: `Notification` ORM (`FORCE ROW LEVEL SECURITY` in Migration `0037`), idempotent fan-out helpers (`create_user_notifications`, `resolve_section_student_ids`, `resolve_institution_user_ids`), post-commit `dispatch_notifications_fail_soft`, multi-tab read sync (`sync_read_state_fail_soft`), and `/notifications/*` REST APIs.
+  - `realtime/notifications.py`: `WSNotificationCoordinator` handling inbound `notification.mark_read` & `notification.mark_all_read` frames inside short-lived tenant-RLS sessions and syncing all open tabs of `(institution_id, user_id)`.
+  - `exams/models.py`, `schemas.py`, `service.py`, `router.py`: `LiveExam`, `LiveExamQuestion`, `LiveExamSubmission` (`FORCE ROW LEVEL SECURITY` in Migration `0036`), `Timetable` / `StudentProfile` section RBAC, `clock_timestamp()` deadline enforcement, `ON CONFLICT DO NOTHING` duplicate/idempotent submission fencing, and `POST /exams/{id}/submit` HTTP fallback.
+  - `realtime/exams.py`: `ExamRealtimeCoordinator` handling WS `exam.submit`, `exam.sync` reconnect recovery, room broadcasts (`exam.started`, `exam.question`, `exam.progress`, `exam.ended`), and Redis-deduped `exam.tick` countdown loops drained cleanly on app shutdown.
+  - `realtime/schemas.py`: Versioned JSON envelope (`WSEnvelope`, `WSInboundEnvelope`, `WSAIQueryPayload`, `WSAICancelPayload`, `WSClassroomJoinPayload`, `WSClassroomLeavePayload`, `WSClassroomAnnouncePayload`, `WSExamSubmitPayload`, `WSExamSyncPayload`, `WSNotificationMarkReadPayload`, `WSNotificationMarkAllReadPayload`), `WSCloseCode`, pre-decode byte caps (`WS_MAX_MESSAGE_BYTES`), and `parse_inbound_frame()`.
+  - `auth.py`: Single-use SHA-256 WS ticket store (`GETDEL`), CSWSH Origin validation, short-lived DB active-membership verification, and per-message RBAC (`authorize_inbound_event`).
+  - `ai_stream.py`: `WSAssistantCoordinator` executing decoupled student Portal Assistant streams (`ai.prompt`/`ai.cancel`) with `StreamingValidationBuffer` lookahead holdback, Redis 10-stream caps, `MeteredRequestContext`, and quiescent lease release.
+  - `classroom.py`: `ClassroomService` verifying `StudentProfile` / `Timetable` membership inside short-lived tenant-RLS sessions and dispatching `classroom.joined` / `classroom.left` / `classroom.roster` / `classroom.announcement`.
+  - `pubsub.py`: Dedicated non-timeout Redis Pub/Sub relay (`RedisPubSubRelay`), channel-to-tenant verification (`user`, `institution`, `room`, `broadcast`, `control`), OTel context propagation, and standalone `publish_user_event`/`publish_institution_event`/`publish_room_event` helpers for ARQ workers.
+  - `presence.py`: TTL-bounded Redis ZSET + Lua cluster-wide presence & classroom room roster trackers (`RedisPresenceTracker`, `RedisRoomRosterTracker`) using chunked `100`-command Redis Lua pipelines (`_execute_pipelined_eval_batch`) for heartbeat renewals.
+  - `connection.py`: `ManagedConnection` single-writer coroutine + bounded `asyncio.Queue` with idempotent slow-consumer eviction latching (`claim_slow_consumer_eviction`) and `1008` disconnection.
+  - `manager.py`: `WebSocketManager` singleton tracking per-worker, per-room, and cluster-wide caps, atomic frame-0 `system.welcome` queueing, bounded concurrent stale teardown (`asyncio.Semaphore(32)`), Redis presence/room renewal, cross-worker revocation, and `1001` graceful shutdown draining.
+  - `router.py`: `POST /ws/ticket`, fail-closed `WS /ws`, and `GET /health/ws`.
+
+### 5.5. `gateway` — External Boundary
 - **Directory**: [`backend/app/gateway/`](file:///home/dell/projects/eduIntel/backend/app/gateway/)
 - **Status**: Reserved boundary for external API rate limiting, webhook receivers, or third-party LMS integrations.
 

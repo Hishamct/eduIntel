@@ -37,8 +37,8 @@ Following the completion of core database migrations, Row-Level Security, testin
 | **04** | **Testing Suite & CI/CD Pipeline** | GitHub Actions, Alembic test harness, network guard, coverage | 🟢 **COMPLETED** | 2026-11-05 | 2026-11-05 |
 | **05** | **AI Safety, Evaluation & Governance**| Guardrails, LLM fallback, durable sessions, RAG eval, quotas | 🟢 **COMPLETED** | 2026-11-06 | 2026-11-14 |
 | **06** | **Background Jobs & System Resilience**| Redis infrastructure, outbox+ARQ engine, async RAG, resilience, telemetry | 🟢 **COMPLETED** | 2026-12-03 | 2026-12-10 |
-| **07** | **Observability, Tracing & Performance**| OpenTelemetry, Langfuse, Sentry, Prometheus, Grafana, Jaeger | 🟡 **NEXT PHASE** | — | Future |
-| **08** | **Production Deployment & Pilot Launch**| AWS RDS, Redis, worker & OTel deployment, Docker RE2, pilot | ⚪ **FUTURE** | — | Future |
+| **07** | **Observability, Tracing & Performance**| OpenTelemetry, Langfuse, Sentry, Prometheus, Grafana, Jaeger | 🟢 **COMPLETED** | 2026-12-11 | 2026-12-13 |
+| **08** | **Production Deployment & Pilot Launch**| AWS RDS, Redis, worker & OTel deployment, Docker RE2, pilot | 🟢 **COMPLETED (Steps 8.1–8.6)** | 2026-12-13 | 2026-12-13 |
 | **09** | **Real-Time Communication & WebSockets**| Dedicated WebSocket manager, auth, Redis pub/sub, AI streaming | ⚪ **FUTURE** | — | Future |
 | **10** | **Feature Development Lab** | Automated SMS/WhatsApp, behavioral intelligence, pilot features | ⚪ **STANDING EXPANSION** | — | Standing |
 
@@ -177,48 +177,33 @@ Following the completion of core database migrations, Row-Level Security, testin
 
 ### Phase 07: Observability, Tracing & Performance Optimization
 
+### Phase 07: Observability, Tracing & Performance Optimization (Completed — 2026-12-13)
+
 **Primary Responsibility:** Enterprise-grade observability stack incorporating OpenTelemetry, Langfuse, Sentry, Prometheus, Grafana, and Jaeger.
 
 > [!NOTE]
 > **Observability Architectural Principle:** OpenTelemetry acts as the universal instrumentation standard. Langfuse specializes in AI/LLM observability. Sentry specializes in application error monitoring. Prometheus collects metrics. Grafana provides dashboards and alert visualization. Jaeger provides distributed trace visualization. Responsibilities must not be duplicated.
 
-* **Step 1: OpenTelemetry Instrumentation:**
-  - Standardized OpenTelemetry Python SDK instrumentation for FastAPI.
-  - Automatic tracing of incoming HTTP requests, outgoing database queries, ChromaDB calls, and external HTTP requests.
-  - LangGraph node-level tracing and background worker task span propagation.
-  - Correlation ID injection (`X-Correlation-ID`) across request headers, application logs, and database spans.
-  - W3C trace context propagation across service boundaries.
-  - OpenTelemetry Collector / OTLP exporter configuration.
-* **Step 2: Langfuse — AI Observability:**
-  - Granular LLM request and response tracing for Gemini and Groq.
-  - Model selection tracking, fallback frequency, and latency breakdowns.
-  - LangGraph state machine node tracing and tool call execution inspection.
-  - RAG retrieval and generation tracing (retrieved chunks, cosine distances, context relevance).
-  - Token consumption and monetary cost monitoring per tenant and endpoint.
-  - Prompt versioning and evaluation tracking integrated with Phase 5 benchmarks.
-  - *Privacy Enforcement:* Strictly scrub credentials, auth tokens, and student PII before external telemetry dispatch.
-* **Step 3: Sentry — Application Error Monitoring:**
-  - Frontend React exception monitoring, unhandled promise rejections, API failures, release tracking, and source maps.
-  - Backend FastAPI exception capture, worker task crashes, and database connection timeouts.
-  - Automatic request context correlation (`X-Correlation-ID`) and environment tagging.
-  - Strict PII scrubbing rules (strip email, phone, Aadhaar, and password fields before transmission).
-* **Step 4: Prometheus — Metrics Collection:**
-  - Application metrics: request rate, HTTP status codes, p50/p95/p99 latency, active in-flight requests.
-  - Infrastructure metrics: CPU, memory, disk I/O, database connection pool utilization (`checked_out`, `overflow`), Redis memory usage, worker queue depth.
-  - AI metrics: LLM invocation rate, token consumption rate, fallback trigger counts, quota utilization percentage.
-  - *Cardinality Rule:* Strictly disallow high-cardinality labels (user IDs, prompt text, session IDs).
-* **Step 5: Grafana — Dashboards & Alerting:**
-  - Pre-configured dashboards: (1) System Health, (2) API Performance, (3) Database Health, (4) Redis & Worker Queue, (5) AI Provider Performance, (6) LLM Cost & Quotas, (7) Tenant Resource Usage, (8) Error Trends.
-  - Actionable alert rules: critical failure spikes, latency degradation, database pool exhaustion, Redis unavailability, and LLM provider outages.
-* **Step 6: Jaeger — Distributed Trace Visualization:**
-  - Trace aggregation from OpenTelemetry Collector.
-  - End-to-end trace visualization: trace user request from React frontend $\to$ FastAPI route $\to$ LangGraph agent $\to$ tool execution $\to$ PostgreSQL query $\to$ response return.
-  - Root-cause latency investigation across database queries and external AI providers.
-* **Step 7: Performance Optimization:**
-  - Evidence-based profiling using trace and metric telemetry.
-  - Database query optimization (`EXPLAIN (ANALYZE, BUFFERS)`), index tuning, and connection pool sizing.
-  - Frontend bundle optimization (React code splitting, dynamic imports, lazy loading).
-  - Multi-tier caching strategy and load testing regression tracking.
+* **Step 7.1 (Completed — 2026-12-11): Structured Logging, `X-Correlation-ID` & OpenTelemetry Core Tracing:**
+  - Standardized secret-redacted JSON logging and validated `X-Correlation-ID` propagation (`backend/app/observability/logging.py`).
+  - OpenTelemetry `TracerProvider` lifecycle (`backend/app/observability/otel.py`), FastAPI low-cardinality HTTP span middleware (`backend/app/main.py`), literal-stripped SQLAlchemy cursor span hooks (`database.py`, `jobs/db.py`), LangGraph `@traced_node` child spans (`observability/tracing.py`), and zero-trust PostgreSQL Outbox → ARQ Worker `traceparent` propagation (`jobs/{service,dispatcher,worker,reaper}.py`) plus `OTelWorkerTelemetrySink`.
+* **Step 7.2 (Completed — 2026-12-11): Prometheus Metrics Exposition (`/metrics`) & `PrometheusWorkerSink`:**
+  - Implemented thread-safe Prometheus 0.0.4 metrics registry enforcing a strict high-cardinality label firewall (`backend/app/observability/metrics.py`).
+  - Wired HTTP latency/in-flight/status metrics & quota denials (`backend/app/main.py`), LLM provider & fallback telemetry (`backend/app/core/llm_provider.py`), live DB pool, Redis/coordination & circuit breaker gauges, and `PrometheusWorkerSink` across FastAPI & background daemons, exposed via token-protected `GET /metrics`.
+* **Step 7.3 (Completed — 2026-12-11): PII-Scrubbed Sentry Error Monitoring (Backend, Daemons & React):**
+  - Added backend `sentry-sdk[fastapi]` monitoring (`backend/app/observability/sentry.py`) with `send_default_pii=False`, recursive `before_send`/`before_breadcrumb`/stackframe PII scrubbing, `correlation_id` + `trace_id` tag enrichment, FastAPI unhandled exception capture, and `SentryWorkerSink` DLQ/sweep error reporting across worker/dispatcher/reaper daemons.
+  - Added `@sentry/react` frontend monitoring (`frontend/src/observability/sentry.js`), `<AppErrorBoundary>` (`components/ErrorBoundary.jsx`), global `unhandledrejection` hook, and `X-Correlation-ID` + 5xx API reporting in `frontend/src/api/client.js`.
+* **Step 7.4 (Completed — 2026-12-11): PII-Scrubbed Langfuse AI & RAG Observability:**
+  - Added `backend/app/observability/langfuse.py` wrapping `langfuse==3.15.0` (`SDKLangfuseAdapter` + `InMemoryLangfuseExporter`) with metadata-only default (`LANGFUSE_LOG_CONTENT=False`) and sequential triple-layer PII/secret scrubbing when enabled.
+  - Instrumented `LLMProviderRegistry` (Gemini/Groq generation, failover tracking, INR cost estimation, guardrail blocks), `app/rag/service.py` (ChromaDB distance metrics, Socratic & indirect-injection telemetry), `@traced_node`, worker startup/shutdown, and `publish_benchmark_scores_to_langfuse()`.
+* **Step 7.5 (Completed — 2026-12-11): Containerized Observability Stack (`docker-compose`), Jaeger & Grafana Dashboards/Alerts:**
+  - Added opt-in `observability` profile in `docker-compose.yml` launching `jaeger` (`127.0.0.1:16686`), `otel-collector` (`4317`/`4318`), `prometheus` (`127.0.0.1:9090`), and `grafana` (`127.0.0.1:3001:3000`) with localhost bindings and persistent `prometheus_data`/`grafana_data` volumes.
+  - Added [`observability/otel-collector/config.yaml`](file:///home/dell/projects/eduIntel/observability/otel-collector/config.yaml), [`observability/prometheus/prometheus.yml`](file:///home/dell/projects/eduIntel/observability/prometheus/prometheus.yml), 8 actionable PromQL alert rules (`alerts.yml`), Grafana provisioning (`datasources.yml`, `dashboards.yml`), 8 JSON dashboards (`01-system-health.json`–`08-error-trends.json`), and validation suite [`test_phase_7_5_observability_stack.py`](file:///home/dell/projects/eduIntel/backend/tests/observability/test_phase_7_5_observability_stack.py).
+* **Step 7.6 (Completed — 2026-12-13): Evidence-Driven Performance Optimization (`EXPLAIN ANALYZE`, Pool Sizing, Vite Code Splitting):**
+  - Added Alembic Migration `0035` (`f6a7b8c9d0e1`) creating 9 composite multi-tenant B-Tree indexes across `llm_usage_logs`, `audit_logs`, `agent_trace_logs`, `background_jobs`, `job_attempts`, `study_materials`, and `homework_submissions`.
+  - Consolidated `get_llm_usage_summary` (`8 -> 4` SQL queries) and `get_job_observability_summary` (`8 -> 6` SQL queries) using single-pass conditional aggregations verified with live PG16 `EXPLAIN (ANALYZE, BUFFERS)` (`0.013–0.215 ms` Index Scans in `perf_explain_benchmark.py`).
+  - Enabled `DB_POOL_USE_LIFO=True`, PostgreSQL `DB_STATEMENT_TIMEOUT_MS=30000`, and env-configurable daemon pools (`JOB_DAEMON_DB_POOL_SIZE=5`, `JOB_DAEMON_DB_MAX_OVERFLOW=5`), and converted 27 frontend routes to `React.lazy()` + Rolldown vendor chunking (`816.28 kB` -> `50.97 kB` entry with zero chunk warnings).
+  - Verified Phase 07 Exit across `1,232/1,232` backend tests (`79.35%` coverage), `26/26` frontend Vitest tests, ESLint (`0` errors), SEC-11 (`8/8`), Ruff (`0` errors), and Bandit (`0` High/Medium across `31,957` LOC).
 
 ---
 
@@ -243,13 +228,14 @@ Following the completion of core database migrations, Row-Level Security, testin
   - Explicit runtime fallback: if RE2 fails to initialize, log a high-severity security alert and route matching through supervised subprocess isolation rather than failing silently or crashing unhandled.
   - *Technical Clarification:* RE2 guarantees $O(n)$ linear-time execution for supported patterns with respect to input length. Installing the package does not automatically protect every regex across the codebase; PII substitution regexes and admin parameter validation patterns must be audited and tracked individually.
   - Test suite asserting ReDoS immunity under pathological inputs (`"a" * 5000 + "!"`) in the production container image.
-* **Disaster Recovery & Operational Runbooks:**
-  - Verify automated quiescent backup restoration on production hardware.
-  - Author operational incident response runbooks and alert escalation matrices.
-* **Pilot Readiness & Launch:**
-  - Production smoke test suite execution.
-  - Failure recovery and chaos drills.
-  - Multi-tenant isolation verification and initial coaching institute pilot onboarding.
+* **Disaster Recovery & Operational Runbooks (Step 8.5 Completed & Verified):**
+  - Hardened `scripts/backup.sh`, `scripts/restore.sh`, `scripts/dr_helper.py`, and `scripts/verify_migrations.sh` for Compose PostgreSQL auto-detection, full Phase 1–7 table coverage, strict 256-bit key validation, Ed25519 ML manifest verification (`app.ml.manifest`), and worker/reaper quiescence (`app/core/maintenance.py`).
+  - Verified live bidirectional migrations (`0001 -> f6a7b8c9d0e1 -> base -> f6a7b8c9d0e1`: 37 tables, 33 `FORCE RLS`, 5 `SECURITY DEFINER` fns), AES-256-GCM tamper abort (exit `2`), and Level 4 sandbox restore on port `5433` (`RTO=8s`, `RPO=62s`, 38 tables, 33 `FORCE RLS`, 44 Chroma embeddings, 2 Ed25519 ML models).
+  - Updated [`docs/operations/backup-and-recovery.md`](../operations/backup-and-recovery.md) with AWS RDS PG16 PITR, KMS S3, and ElastiCache Redis failover recovery playbooks; created [`docs/operations/incident-response-runbook.md`](../operations/incident-response-runbook.md) covering all 8 Prometheus alerts.
+* **Pilot Readiness & Launch (Step 8.6 Completed & Verified):**
+  - Hardened [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) with SHA-pinned `release_gates` job building production Docker images (`eduintel-backend:ci`, `eduintel-frontend:ci`), verifying UID `10001` / zero `gcc` / live `HAVE_RE2=True` inside the container, validating `Caddyfile.prod`, running Trivy (`CRITICAL --exit-code 1`), verifying `docker-compose.prod.yml` / `amtool` / `promtool` / Terraform, and linting DR/smoke scripts.
+  - Built zero-mutation [`scripts/prod_smoke_test.py`](../../scripts/prod_smoke_test.py) (verified live against Uvicorn + PG16 + Redis with Bearer `/metrics`, `4/4` tests) and authored [`docs/deployment/pilot-launch-checklist.md`](../deployment/pilot-launch-checklist.md).
+  - Full Phase 08 CI validation clean: **`1,306 / 1,306`** backend tests (`79.58%` coverage), **`26 / 26`** Vitest + **`8 / 8`** SEC-11, Bandit `0` Med/High issues, Ruff `0` errors.
 
 ---
 
@@ -328,7 +314,7 @@ The following register tracks four outstanding technical items identified during
 | **P5-03-01** | Worksheet generator provider-registry unification | Phase 05 – Step 3.1 | AI Provider Registry | 🟢 **Implemented & Tested** | Refactored `worksheet_generator.py` from raw GenAI SDK to `LLMProviderRegistry`, added Groq fallback, input/output guardrails, usage logging under `ml/generate-worksheet`, and PDF compatibility. Audited & accepted. |
 | **P5-03-02** | Structured JSON serialization for parent report telemetry | Phase 05 – Step 3.2 | Parent Report Agent | 🟢 **Implemented & Tested** | Replaced `str(student_data)` with deterministic `json.dumps(student_data, sort_keys=True)`, handled non-serializable objects, bounded size, minimized sensitive fields, preserved `<untrusted_student_data>` fencing and auth checks. Audited & accepted. |
 | **P6-04-01** | Redis-backed distributed streaming concurrency | Phase 06 – Step 6.4 | Distributed Coordination | ⚪ **Planned** | Replace in-memory `InstitutionalStreamManager` with Redis-backed atomic reservation tokens, TTL-based abandoned reservation recovery, multi-worker ceiling (10/institution), and fail-soft handling. |
-| **P8-02-01** | Google RE2 production installation and verification | Phase 08 – Step 8.2 | Production Docker & Native Builds | ⚪ **Planned** *(Production Prerequisite)* | Add `google-re2` and `libre2-dev` to production multi-stage Dockerfile, verify runtime engine (`HAVE_RE2 = True`), test $O(n)$ DFA compatibility across all 52+ regexes, retain supervised subprocess fallback. |
+| **P8-02-01** | Google RE2 production installation and verification | Phase 08 – Step 8.2 | Production Docker & Native Builds | 🟢 **Implemented & Tested** | Multi-stage non-root `backend/Dockerfile` compiles `libre2-dev` + `google-re2==1.1.20261208` (`libre2-11` runtime); fixed `re2.Options()` `re.IGNORECASE` flag parity; verified `HAVE_RE2=True`, `'re2' in sys.modules`, all 52 guardrail patterns RE2-compatible, `0.061 ms` on `"a"*5000+"!"`, `50/50` live container tests & supervised fallback retained. |
 
 > [!NOTE]
 > **Status Taxonomy:**

@@ -130,6 +130,14 @@ The test suite in [`backend/tests/`](file:///home/dell/projects/eduIntel/backend
 
 *Verified Post-Phase 6 Baseline (December 10, 2026)*: **1,197/1,197 backend pytest tests passing (`78.78%` coverage, `ALLOW_UNMETERED_AI_TEST_BYPASS=true` matching `.github/workflows/ci.yml`)**, **0 Ruff errors**, **0 High/Medium Bandit SAST findings**.
 
+### 3.8. Phase 8 Production Deployment, Hardening, DR & Release Suites (6 Modules — 1,306 Total Backend Tests)
+- **`tests/core/test_production_preflight.py`** (40 unit/CLI tests, Step 8.1): 10-domain `ENVIRONMENT=production` fail-closed preflight validator (`app.core.preflight`), banned secret detection, unprivileged PostgreSQL role checks, DSN masking, and CLI `--strict` / `--json`.
+- **`tests/test_re2_hardening.py`** (8 unit tests + live Docker verification, Step 8.2 / `P8-02-01`): `re2.Options()` `IGNORECASE` parity, DFA compatibility across all `52` guardrail patterns, pathological `"a" * 5000 + "!"` latency (`0.061 ms` in live container), and supervised subprocess fallback retention.
+- **`tests/core/test_edge_and_compose_hardening.py`** (6 tests, Step 8.3): CIDR-aware `resolve_client_ip()` proxy trust, `Caddyfile.prod` TLS 1.3/HSTS/CSP/`DENY`/`/api/metrics` `404`/`flush_interval -1` assertions, and `docker-compose.prod.yml` isolation/resource/port-reset validation.
+- **`tests/core/test_iac_and_alertmanager.py`** (8 tests, Step 8.4): `infra/terraform/` security posture (Multi-AZ KMS RDS PG16 `rds.force_ssl=1`, ElastiCache `noeviction` + TLS, private KMS S3, Secrets Manager ARNs, zero `0.0.0.0/0` DB/Redis rules, TLS 1.3 ALB) and Alertmanager receiver/inhibition rules.
+- **`tests/core/test_dr_and_runbooks.py`** (7 tests + live Docker drills, Step 8.5): AES-256-GCM roundtrip & tamper abort (`exit 2`), short-key rejection, ChromaDB WAL checkpointing, Ed25519 ML manifest + artifact SHA-256 verification, daemon quiescence (`OutboxDispatcher`/`JobReaper`), and 8-alert runbook coverage; verified live via `scripts/verify_migrations.sh` (`37` tables, `33` `FORCE RLS`, `5` `SECURITY DEFINER` fns) and `scripts/restore.sh` (`RTO=8s`, `RPO=62s`, `38` tables).
+- **`tests/core/test_release_and_smoke.py`** (4 tests + live Uvicorn probe, Step 8.6): SHA-pinning and `release_gates` checks in `.github/workflows/ci.yml`, `pilot-launch-checklist.md` verification, and `scripts/prod_smoke_test.py` pass & fail-closed degradation tests (`6/6` live Uvicorn Bearer `/metrics` probe passing).
+
 ---
 
 ## 4. Coverage Baseline & CI Ratchet Configuration (Step 5)
@@ -151,6 +159,14 @@ omit =
 - **Baseline Coverage (Phase 4 Step 5)**: **66.72%** (4,079 total statements, 740 branch conditions).
 - **Phase 4 Exit Coverage**: **67.13%** (with Grounded Authorization Matrix).
 - **Phase 5 Ratchet & Expansion**: **$\ge 71.0\%$** across domain modules, with 227 dedicated FinOps & quota tests.
+- **Phase 6 Exit Coverage**: **78.69%** (`1,197` tests covering Redis, Transactional Outbox + ARQ Workers, Async Workloads, Coordination, Resilience & Worker Observability).
+- **Phase 7 Step 7.1 Expansion**: **79.09%** (`1,206` tests including `tests/observability/test_phase_7_1_tracing_and_logging.py` covering `X-Correlation-ID` validation, JSON log redaction, low-cardinality HTTP/SQL/LangGraph OTel spans, and PG Outbox→Worker distributed trace propagation).
+- **Phase 7 Step 7.2 Expansion**: **79.26%** (`1,213` tests adding `tests/observability/test_phase_7_2_prometheus_metrics.py` covering low-cardinality Prometheus labels, HTTP/AI/fallback/pool/circuit/worker metrics, and Bearer-gated `/metrics` scrapes).
+- **Phase 7 Step 7.3 Expansion**: **79.25%** (`1,218` backend tests adding `tests/observability/test_phase_7_3_sentry_monitoring.py`, plus `23` frontend Vitest tests across `8` suites including `frontend/tests/sentry_error_boundary.test.jsx`).
+- **Phase 7 Step 7.4 Expansion**: **79.25%** (`1,224` backend tests adding `tests/observability/test_phase_7_4_langfuse_ai_observability.py` covering post-sanitization Langfuse tracing, metadata-only default policy, Gemini→Groq failover INR estimation, RAG distances, `@traced_node` forwarding, and benchmark scores).
+- **Phase 7 Step 7.5 Expansion**: **79.22%** (`1,228` backend tests adding `tests/observability/test_phase_7_5_observability_stack.py` covering Docker Compose `observability` profile localhost bindings, OTel Collector YAML, 8 Prometheus `alerts.yml` rules, Grafana provisioning, and 8 JSON dashboards verified against live backend metric families).
+- **Phase 7 Step 7.6 Exit Coverage**: **79.35%** (`1,232` backend tests adding `tests/observability/test_phase_7_6_performance.py` covering Migration `0035` composite indexes, consolidated SQL analytics roundtrips, live PG16 `EXPLAIN (ANALYZE, BUFFERS)` index scans, and SQLAlchemy LIFO/`statement_timeout`/daemon pool hardening, plus `26` frontend Vitest tests across `9` suites including `frontend/tests/lazy_routing.test.jsx`).
+- **Phase 8 Exit Coverage (Steps 8.1–8.6)**: **79.58%** (`1,306` backend tests across `15,176` statements and `3,618` branches adding Steps 8.1–8.6 preflight, RE2, edge/Compose, Terraform/Alertmanager, DR/runbooks, and CI/smoke suites; `0` failed, `0` skipped, plus `26` Vitest tests, `8` SEC-11 checks, `0` Ruff/ESLint errors, and `0` Medium/High Bandit issues).
 - **CI Ratchet Threshold**: `--cov-fail-under=66` enforced on all pushes and pull requests. Any change that reduces coverage below 66% triggers immediate CI failure.
 - **Excluded Areas & Rationale**:
   - `app/database.py`: Low-level engine lifecycle and GUC setting hooks exercised during container startup.
@@ -167,7 +183,7 @@ A comprehensive frontend testing suite protects user-facing portals, authenticat
 - **Testing Utilities**: React Testing Library (`@testing-library/react`), `@testing-library/jest-dom`.
 - **Command**: `cd frontend && npm test`
 
-### 5.1. Vitest Test Suites (7 Modules — 20 Tests)
+### 5.1. Vitest Test Suites (9 Modules — 26 Tests)
 1. **`tests/session_expiry.test.jsx`** (3 tests, Step 7):
    - Verifies that HTTP 401 responses on any protected endpoint purge `sessionStorage` (`is_authenticated`, `user_role`, `is_platform_admin`) and `localStorage` (`access_token`, `demo_mode`).
    - Verifies automatic redirection to `/login` via `window.location.href`.
@@ -195,6 +211,18 @@ A comprehensive frontend testing suite protects user-facing portals, authenticat
    - Verifies confirmation modals for institution suspension and reactivation.
 7. **`tests/study_materials_async.test.jsx`** (1 test):
    - Verifies queued/indexed ingestion status badges and polling behavior in `StudyMaterials.jsx` until background RAG ingestion settles.
+8. **`tests/sentry_error_boundary.test.jsx`** (3 tests, Phase 7.3):
+   - Verifies client-side PII/JWT/header/query-string scrubbing (`scrubFrontendEvent`, `scrubFrontendBreadcrumb`), `<AppErrorBoundary>` crash fallback + reference ID rendering, and Axios `X-Correlation-ID` capture + 5xx Sentry reporting while preserving 401 handler `[0]`.
+9. **`tests/lazy_routing.test.jsx`** (3 tests, Phase 7.6):
+   - Verifies `<PageLoader />` accessible fallback status indicator, immediate synchronous `/login` rendering, and lazy `<Suspense>` resolution for code-split routes (`/signup`).
+10. **`tests/realtime/studyMaterialsWs.test.jsx`** (2 tests, Phase 9 Step 9.5):
+   - Verifies `StudyMaterials.jsx` updates ingestion badges live on `rag.progress` (`QUEUED` $\rightarrow$ `INDEXING...` $\rightarrow$ `INDEXED`), suppresses 3-second polling while WebSocket is connected, and falls back transparently to 3-second polling when disconnected.
+11. **`tests/realtime/liveExamsWs.test.jsx`** (3 tests, Phase 9 Step 9.6):
+   - Verifies `StudentLiveExams` countdown sync on `exam.tick`, WS `exam.submit` + `exam.receipt` lock, `exam.ended` lock, HTTP `POST /exams/{id}/submit` fallback, and `TeacherLiveExams` live `exam.progress` counters.
+12. **`tests/realtime/notificationCenter.test.jsx`** (3 tests, Phase 9 Step 9.7):
+   - Verifies unauthenticated `TopBar` zero-request safety, REST `GET /notifications/` hydration, live `notification.created` / `notification.read` multi-tab badge sync, WS `notification.mark_read` updates, and REST `PATCH`/`POST` fallback when disconnected.
+- **Phase 9 Load, Failover & Leak Verification (`tests/realtime/test_ws_load_and_failure.py` & `backend/scripts/ws_load_test.py` — Step 9.8):**
+  - Verifies **1,200** simultaneous sockets on `WebSocketManager` with chunked Redis heartbeat renewals, `1013 TRY_AGAIN_LATER` ceiling enforcement, `tracemalloc` `< 50 MB` delta, single-shot slow-consumer eviction (`1008`), Redis Pub/Sub failover & automatic reconnect recovery, concurrent multi-tenant leak isolation, and 100-cycle zero-task/zero-dict leak teardown (`253/253` combined backend regression across `realtime`, `observability`, `core`, and `test_tenant_isolation_rls.py`), paired with live multi-worker Uvicorn benchmark `ws_load_test.py` (**1,050/1,050** TCP WebSockets, `350/350` cross-worker room fan-out at `25.06 ms` mean / `31.47 ms` p95, `0` leaks).
 
 ### 5.2. Node.js Security Test Suite (1 Module — 8 Tests)
 - **`frontend/tests/test_sec11_demo_mode_remediation.js`**: Native Node.js test runner (`node --test`).
@@ -222,8 +250,8 @@ cd backend
 source venv/bin/activate
 set -a && source .env && set +a
 
-# Run all 608 tests with coverage ratchet enforcement (>= 66%)
-pytest --cov=app --cov-config=.coveragerc --cov-report=term-missing --cov-report=xml:coverage.xml --cov-fail-under=66 tests/ -v
+# Run all 1,306 tests with coverage ratchet enforcement (>= 66%)
+ALLOW_UNMETERED_AI_TEST_BYPASS=true pytest --cov=app --cov-config=.coveragerc --cov-report=term-missing --cov-report=xml:coverage.xml --cov-fail-under=66 tests/ -v
 
 # Run with randomized test ordering to verify order-independence
 pytest tests/ -v --randomly-seed=12345
@@ -233,7 +261,7 @@ pytest tests/ -v --randomly-seed=12345
 ```bash
 cd frontend
 
-# Run all 19 Vitest component & route protection tests
+# Run all 44 Vitest component, Sentry boundary, lazy-route, and WebSocket tests (14 suites)
 npm test
 
 # Run SEC-11 demo mode security audit (8 tests)
@@ -250,21 +278,26 @@ npm run build
 
 ## 8. Automated GitHub Actions CI Pipeline Status
 
-The complete CI/CD workflow is codified in [`.github/workflows/ci.yml`](file:///home/dell/projects/eduIntel/.github/workflows/ci.yml) and enforces four sequential quality gates on all pushes and pull requests:
+The complete CI/CD workflow is codified in [`.github/workflows/ci.yml`](file:///home/dell/projects/eduIntel/.github/workflows/ci.yml) and enforces five parallel quality and release gates on all pushes and pull requests:
 
 1. **`lint` (Code Quality & Formatting)**:
-   - Backend: `ruff check .` (Python 3.12, 0 errors).
+   - Backend: `ruff check . ../scripts/dr_helper.py ../scripts/prod_smoke_test.py` (Python 3.12, 0 errors).
    - Frontend: `eslint .` (Node 20, 0 errors).
 2. **`security` (DevSecOps SAST & SCA)**:
    - Secret scanning: Gitleaks scan on commit history.
    - Python SAST: `bandit -r app/ -ll -ii`.
    - Dependency audits: `pip-audit` and `npm audit`.
 3. **`backend` (Database Harness, Isolation & Pytest)**:
-   - Launches PostgreSQL 16 service container.
-   - Provisions `eduintel_app` unprivileged role.
-   - Runs `alembic upgrade head` dynamically.
-   - Executes all 608 Pytest tests with network guard and `--cov-fail-under=66` ratchet.
+   - Launches PostgreSQL 16 + Redis 7.2 service containers.
+   - Provisions unprivileged `eduintel_app` and Phase 6 worker daemon roles.
+   - Runs `alembic upgrade head` (37 revisions) and offline RAG retrieval benchmark dynamically.
+   - Executes all `1,306`+ Pytest tests with network guard and `--cov-fail-under=66` ratchet.
 4. **`frontend` (Component Tests, Security & Build)**:
-   - Runs all 19 Vitest unit/integration tests.
-   - Runs Node.js SEC-11 demo mode security audit.
-   - Verifies `npm run build` production asset generation.
+   - Runs all `44` Vitest unit/integration tests across `14` suites.
+   - Runs Node.js SEC-11 demo mode security audit (`8` tests).
+   - Verifies `npm run build` code-split production asset generation.
+5. **`release_gates` (Production Container, Trivy & IaC Gates — Step 8.6)**:
+   - Builds `eduintel-backend:ci` and `eduintel-frontend:ci` multi-stage Docker images.
+   - Verifies inside `eduintel-backend:ci`: non-root UID `10001`, absence of `gcc`, `HAVE_RE2 is True`, `validate_patterns_at_startup()`, and `< 100ms` runtime on pathological 5k ReDoS input.
+   - Validates `Caddyfile` & `Caddyfile.prod` inside `eduintel-frontend:ci` and runs `aquasec/trivy:0.58.1` (`--ignore-unfixed --severity CRITICAL --exit-code 1`) across both images.
+   - Verifies DR shell syntax (`scripts/*.sh`), `docker-compose.prod.yml` overlay, `amtool check-config`, `promtool` config/rules, and `hashicorp/terraform:1.9` formatting & schema validation.
