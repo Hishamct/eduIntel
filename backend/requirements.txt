@@ -15,7 +15,7 @@ bcrypt==4.0.1
 blinker==1.9.0
 build==1.5.0
 cachetools==7.2.0
-certifi==2026.7.22
+certifi==2026.11.20
 cffi==2.1.0
 charset-normalizer==3.5.0
 chromadb==1.5.9
@@ -107,9 +107,9 @@ matplotlib==3.11.2
 mcp==1.30.0
 mcp-types==2.2.0
 mdurl==0.1.2
-mlflow==3.16.1
-mlflow-skinny==3.16.1
-mlflow-tracing==3.16.1
+mlflow==3.18.1
+mlflow-skinny==3.18.1
+mlflow-tracing==3.18.1
 mmh3==5.2.1
 multidict==6.7.1
 multiprocess==0.70.19
@@ -134,7 +134,7 @@ overrides==7.7.0
 packaging==25.0
 pandas==3.0.5
 passlib==1.7.4
-pillow==12.3.0
+pillow==13.0.0
 pip-audit==2.8.0
 pluggy==1.6.0
 prettytable==3.18.0
