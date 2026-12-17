@@ -5,6 +5,7 @@ from app.guardrails.prompt_injection import (
     INJECTION_REFUSAL_MESSAGE,
     check_for_prompt_injection_safe,
 )
+from app.observability.langfuse import record_rag_retrieval
 from app.rag.client import get_study_materials_collection
 
 CHUNK_SIZE = 800
@@ -174,6 +175,15 @@ def retrieve_and_generate(
             f"[guardrail] Blocked query in RAG assistant "
             f"(collection={collection_name}, reason={guardrail_result.block_reason!r})"
         )
+        record_rag_retrieval(
+            collection_name=collection_name,
+            n_results=n_results,
+            retrieved_count=0,
+            socratic_mode=False,
+            guardrail_blocked=True,
+            block_reason=guardrail_result.block_reason,
+            sanitized_query=guardrail_result.sanitized_text,
+        )
         return {
             "answer": guardrail_result.refusal_message or INJECTION_REFUSAL_MESSAGE,
             "sources": [],
@@ -201,8 +211,18 @@ def retrieve_and_generate(
 
     documents = results["documents"][0] if results.get("documents") else []
     metadatas = results["metadatas"][0] if results.get("metadatas") else []
+    distances = results["distances"][0] if results.get("distances") else []
 
     if not documents:
+        record_rag_retrieval(
+            collection_name=collection_name,
+            n_results=n_results,
+            retrieved_count=0,
+            distances=distances,
+            socratic_mode=guardrail_result.requires_socratic,
+            guardrail_blocked=False,
+            sanitized_query=guardrail_result.sanitized_text,
+        )
         return {
             "answer": "I couldn't find any relevant material to answer that question.",
             "sources": [],
@@ -216,10 +236,12 @@ def retrieve_and_generate(
     # Format retrieved document chunks with structural XML untrusted fences
     context_blocks = []
     sources = []
+    injection_omitted = 0
     for doc, meta in zip(documents, metadatas, strict=False):
         # Scan chunk for prompt injection markers to neutralize indirect injections
         is_inj, pat, _ = check_for_prompt_injection_safe(doc)
         if is_inj:
+            injection_omitted += 1
             doc_cleaned = (
                 f"[Reference document '{meta.get('title', 'Unknown')}' omitted "
                 f"due to suspicious instruction pattern '{pat}']"
@@ -267,6 +289,17 @@ Instructions:
     # Post-generation Output Guardrail: PII masking and metaprompt leak prevention
     output_eval = default_guardrails_engine.evaluate_output(raw_answer)
     if output_eval.blocked:
+        record_rag_retrieval(
+            collection_name=collection_name,
+            n_results=n_results,
+            retrieved_count=len(documents),
+            distances=distances,
+            socratic_mode=guardrail_result.requires_socratic,
+            guardrail_blocked=True,
+            block_reason=output_eval.block_reason,
+            indirect_injection_omitted=injection_omitted,
+            sanitized_query=guardrail_result.sanitized_text,
+        )
         return {
             "answer": "The generated answer could not be delivered because it violated safety policies: confidential prompt leak detected.",
             "sources": [],
@@ -277,6 +310,16 @@ Instructions:
             "block_reason": output_eval.block_reason,
         }
 
+    record_rag_retrieval(
+        collection_name=collection_name,
+        n_results=n_results,
+        retrieved_count=len(documents),
+        distances=distances,
+        socratic_mode=guardrail_result.requires_socratic,
+        guardrail_blocked=False,
+        indirect_injection_omitted=injection_omitted,
+        sanitized_query=guardrail_result.sanitized_text,
+    )
     return {
         "answer": output_eval.sanitized_text,
         "sources": sources,

@@ -752,4 +752,14 @@ All three job tables enforce `FORCE ROW LEVEL SECURITY` with least-privilege iso
 - **`study_materials` Extensions (Migration 0034)**:
   - Adds `ingestion_status` (`PENDING`, `QUEUED`, `PROCESSING`, `COMPLETED`, `FAILED`, `SKIPPED`), `ingestion_job_id` (FK $\to$ `background_jobs.id` ON DELETE SET NULL), `ingestion_error`, and `ingested_at`, indexed by `ix_study_materials_ingestion_job_id`.
 
+### 6.6 Phase 7 Performance Composite Indexes (Migration 0035)
+Migration `0035_f6a7b8c9d0e1` adds 9 multi-tenant composite B-Tree indexes grounded in PG16 `EXPLAIN (ANALYZE, BUFFERS)` query plans across observability, background job, and academic listing tables:
+- **`llm_usage_logs`**: `ix_llm_usage_logs_inst_created (institution_id, created_at)`, `ix_llm_usage_logs_inst_provider_created (institution_id, provider, created_at)`
+- **`audit_logs`**: `ix_audit_logs_inst_created (institution_id, created_at)`
+- **`agent_trace_logs`**: `ix_agent_trace_logs_inst_created (institution_id, created_at)`, `ix_agent_trace_logs_inst_trace_step (institution_id, trace_id, step_order)`
+- **`background_jobs`**: `ix_background_jobs_inst_created (institution_id, created_at)`
+- **`job_attempts`**: `ix_job_attempts_inst_started (institution_id, started_at)`
+- **`study_materials`**: `ix_study_materials_inst_created (institution_id, created_at)`
+- **`homework_submissions`**: `ix_homework_sub_inst_created (institution_id, created_at)`
+
 

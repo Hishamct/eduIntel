@@ -1,3 +1,16 @@
+# Local environment files (never commit real secrets anywhere in the repo)
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Terraform state & secrets files
+.terraform/
+*.tfstate
+*.tfstate.*
+terraform.tfvars
+*.tfplan
+
 # Local engineering workspace (private learning journal & notes)
 /Hisham-workspace/
 chroma_data/

@@ -14,8 +14,9 @@ docs/
 │   └── feature-matrix.md               # Implementation status across 18 backend modules & 23 pages
 ├── architecture/
 │   ├── system-overview.md              # System context, data topology, component interaction
-│   ├── backend-modules.md              # Detailed guide to all 18 backend domain modules
+│   ├── backend-modules.md              # Detailed guide to all domain modules (including jobs & realtime)
 │   ├── redis-infrastructure.md         # Operational Redis tier, ARQ queue, coordination & fail-soft rules
+│   ├── realtime-websocket.md           # WebSocket envelope protocol, lifecycle caps & client reconnect (Phase 9)
 │   └── adr/                            # Architecture Decision Records
 │       ├── 0001-modular-monolith-pattern.md
 │       ├── 0002-async-sqlalchemy-fastapi.md
@@ -28,7 +29,7 @@ docs/
 │   └── route-inventory.md              # Complete catalog of 88 endpoints across mounted FastAPI routers
 ├── database/
 │   ├── schema-and-erd.md               # PostgreSQL tables, FinOps ledger, job engine tables, composite indexes & RLS
-│   └── migrations.md                   # Alembic migration history (34 revisions) and reversibility
+│   └── migrations.md                   # Alembic migration history (35 revisions) and reversibility
 ├── security/
 │   ├── auth-and-rbac.md                # JWT authentication, HttpOnly cookies, tenant-scoping & RBAC
 │   ├── authorization-matrix.md         # Authorization matrix & automated verification suite
@@ -43,7 +44,7 @@ docs/
 │   ├── local-setup.md                  # Local development installation, environment variables & Docker
 │   └── standards-and-workflow.md       # Git branching, commit conventions, code formatting & review rules
 ├── testing/
-│   └── testing-strategy.md             # Pytest harness (1,197 tests), FinOps & Phase 6 live suites, network guard & ratchet
+│   └── testing-strategy.md             # Pytest harness (1,306 tests), FinOps/Phase 6–8 suites, 26 Vitest tests, network guard & ratchet
 ├── production-readiness/
 │   ├── 00-master-engineering-roadmap.md      # Authoritative Master Engineering Roadmap (Phases 00–10)
 │   ├── 12-phase-4-testing-and-ci-cd-plan.md   # Authoritative Phase 4 plan, 7-step CI/CD roadmap & evidence
@@ -60,13 +61,16 @@ docs/
 │   ├── 31-phase-5-step-3-6-stage-4r-shutdown-quiescence-remediation-report.md # Concurrency & quiescence
 │   ├── 32-phase-5-step-3-6-stage-5-offline-rag-benchmark-report.md # Hermetic offline RAG hardening
 │   ├── 33-phase-5-step-3-6-stage-6-ml-integrity-drift-report.md # Ed25519 model signing & Laplace PSI drift
-│   └── 34-phase-5-step-3-6-stage-7-quota-and-finops-report.md # Dual-ledger quotas, FinOps sweeper & UI
+│   ├── 34-phase-5-step-3-6-stage-7-quota-and-finops-report.md # Dual-ledger quotas, FinOps sweeper & UI
+│   └── 35-phase-8-secrets-and-config-contract.md # Runtime secrets contract & fail-closed preflight (Step 8.1)
 ├── deployment/
 │   ├── docker-architecture.md          # Docker Compose configurations, volumes & networking
-│   └── deployment-topology.md          # Deployment topology: historical AWS, current local, proposed cloud
+│   ├── deployment-topology.md          # Deployment topology: historical AWS, current local, proposed cloud
+│   └── pilot-launch-checklist.md       # Multi-stage Go/No-Go pilot onboarding & rollback checklist (Step 8.6)
 └── operations/
-    ├── backup-and-recovery.md          # Logical backup procedures, ChromaDB snapshots & restore runbook
-    └── observability.md                # Telemetry, LLM token & INR cost tracking, trace logging
+    ├── backup-and-recovery.md          # Quiescent AEAD backups, Ed25519 verification, AWS RDS PITR & restore drill
+    ├── incident-response-runbook.md    # Alertmanager severity routing, inhibition & 8-alert triage playbooks (Step 8.5)
+    └── observability.md                # Telemetry, OTel, Langfuse, Sentry, Prometheus, Grafana & Alertmanager
 ```
 
 ---
@@ -79,8 +83,9 @@ docs/
 
 ### 🏛️ 2. Architecture & Design
 - **[System Overview](architecture/system-overview.md)**: High-level architectural patterns, C4 context diagrams, polyglot persistence architecture, Redis & worker daemons.
-- **[Backend Modules](architecture/backend-modules.md)**: Four-tier modular monolith layout (Shared, Portal, Intelligence, Cross-Cutting including `jobs`) with module dependency graphs.
+- **[Backend Modules](architecture/backend-modules.md)**: Four-tier modular monolith layout (Shared, Portal, Intelligence, Cross-Cutting including `jobs` and `realtime`) with module dependency graphs.
 - **[Redis Infrastructure](architecture/redis-infrastructure.md)**: Fail-soft operational Redis connection manager, key namespacing, rate limiters, stream leases, circuit sync, and worker heartbeats.
+- **[Real-Time WebSocket Architecture](architecture/realtime-websocket.md)**: Versioned WebSocket wire envelope, `ManagedConnection` backpressure, heartbeat zombie pruning, shutdown drain ordering, and React reconnect client.
 - **[Architecture Decision Records (ADRs)](architecture/adr/)**: Formal ADRs documenting foundational technical decisions and proposed architectural evolutions.
 
 ### 🔌 3. APIs & Communication
@@ -89,7 +94,7 @@ docs/
 
 ### 🗄️ 4. Data & Persistence
 - **[Schema and ERD](database/schema-and-erd.md)**: PostgreSQL relational models, dual-ledger FinOps ledger, Phase 6 background job engine (`background_jobs`, `job_outbox`, `job_attempts`), `study_materials` async extensions, composite indexes, RLS policies, and entity relationship diagrams.
-- **[Database Migrations](database/migrations.md)**: Alembic migration sequence (34 revisions through `0034_e5f6a7b8c9d0`), baseline history, bidirectional downgrade reversibility, daemon role isolation, and ephemeral verification harness.
+- **[Database Migrations](database/migrations.md)**: Alembic migration sequence (35 revisions through `0035_f6a7b8c9d0e1`), baseline history, bidirectional downgrade reversibility, daemon role isolation, Phase 7 performance indexes, and ephemeral verification harness.
 - **[Phase 3 Database Integrity Implementation Plan](production-readiness/09-phase-3-database-integrity-implementation-plan.md)**: Structured plan for async connection pooling resilience, composite indexing, ephemeral migration verification, AEAD encrypted backups, and Level 4 disaster recovery drills.
 - **[Phase 3 Database Integrity Closure Report](production-readiness/10-phase-3-database-integrity-report.md)**: Final signed-off closure report certifying completion of Phase 03 across Stages 3A–3E (Verdict: **CERTIFIED PRODUCTION READY**).
 
@@ -115,13 +120,15 @@ docs/
 ### 🛠️ 7. Engineering & DevOps
 - **[Local Development Setup](development/local-setup.md)**: Step-by-step developer onboarding, Docker configurations, virtual environment setup, and verification checks.
 - **[Engineering Standards](development/standards-and-workflow.md)**: Coding conventions, Git branching strategy, semantic versioning, CI quality gates (Lint, Security, Backend, Frontend), and commit conventions.
-- **[Testing Strategy](testing/testing-strategy.md)**: Pytest harness with 800+ backend tests, 227 FinOps tests across 15 suites, savepoint isolation, loopback network guard, coverage ratchet ($\ge 66\%$), and Vitest portal suites.
+- **[Testing Strategy](testing/testing-strategy.md)**: Pytest harness with 1,306 backend tests, 227 FinOps tests across 15 suites, Phase 6/7/8 live telemetry, performance & release-gate suites, savepoint isolation, loopback network guard, coverage ratchet ($\ge 66\%$), and 26 Vitest portal/routing tests.
 - **[Phase 4 Testing Suite & CI/CD Implementation Plan](production-readiness/12-phase-4-testing-and-ci-cd-plan.md)**: Authoritative Phase 4 plan, 7-step incremental execution sequence, GitHub Actions CI workflow, and checkpoint verification evidence.
 - **[Phase 4 Testing Suite & CI/CD Closure Report](production-readiness/13-phase-4-testing-and-ci-cd-report.md)**: Final signed-off closure report certifying completion of Phase 04 across all 7 steps (Verdict: **CERTIFIED PRODUCTION READY**).
-- **[Docker Architecture](deployment/docker-architecture.md)**: Container topology, volume persistence, multi-stage build patterns, and environment variable isolation.
-- **[Deployment Topology](deployment/deployment-topology.md)**: Deployment topology (decommissioned AWS, current local development, proposed Phase 8 cloud architecture).
-- **[Backup & Recovery](operations/backup-and-recovery.md)**: Authenticated AES-256-GCM backup engine (`scripts/backup.sh`), 4-step quiescence, isolated Level 4 restore sandbox drill (`scripts/restore.sh`), and verified RTO/RPO metrics.
-- **[Observability & Monitoring](operations/observability.md)**: Dual-ledger token volume and INR cost tracking, trace logs, Phase 6 worker health probes (`/health/redis`, `/health/workers`, `/observability/jobs/summary`), and Phase 7 integration hooks.
+- **[Docker Architecture](deployment/docker-architecture.md)**: Container topology including `--profile observability` monitoring (`otel-collector`, `jaeger`, `prometheus`, `grafana`, `alertmanager`), production overlay (`docker-compose.prod.yml`), Caddy TLS 1.3, RE2 multi-stage non-root builds, DB pool budgets, and env isolation.
+- **[Deployment Topology](deployment/deployment-topology.md)**: Deployment topology (decommissioned AWS, current local Compose, implemented Phase 8 AWS Terraform IaC & TLS 1.3 edge architecture).
+- **[Pilot Launch Checklist](deployment/pilot-launch-checklist.md)**: Stage 1–5 Go/No-Go checklist pairing `app.core.preflight`, Terraform, Platform Admin bootstrap, quota provisioning, and `scripts/prod_smoke_test.py`.
+- **[Backup & Recovery](operations/backup-and-recovery.md)**: Authenticated AES-256-GCM backups (`scripts/backup.sh`), daemon quiescence, Ed25519 ML artifact verification, AWS RDS PG16 PITR runbook, isolated sandbox restore (`scripts/restore.sh`), and verified Phase 8 RTO (`8s`) / RPO (`62s`) metrics.
+- **[Incident Response Runbook](operations/incident-response-runbook.md)**: Alertmanager escalation SLAs, inhibition rules, emergency maintenance toggles, and 8 playbooks for all core Prometheus alerts.
+- **[Observability & Monitoring](operations/observability.md)**: Full observability stack (OpenTelemetry + JSON logging, Bearer-gated Prometheus `/metrics`, PII-scrubbed Sentry + React ErrorBoundary, PII-scrubbed Langfuse AI/RAG telemetry, Docker Compose Jaeger/Grafana/Alertmanager, and Step 7.6 benchmarks).
 
 ---
 

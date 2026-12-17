@@ -22,6 +22,7 @@ from app.institutions.schemas import (
 )
 from app.jobs.crypto import encrypt_token_envelope
 from app.jobs.service import enqueue_job
+from app.realtime.manager import websocket_manager
 from app.users.dependencies import get_current_user, require_platform_admin
 from app.users.models import AdminProfile, User
 
@@ -346,5 +347,10 @@ async def update_institution_status(
     inst.is_active = data.is_active
     await db.flush()
     await db.refresh(inst)
+    if not inst.is_active:
+        await websocket_manager.revoke_institution_connections(
+            str(inst.id),
+            reason="Institution suspended",
+        )
     return InstitutionResponse.model_validate(inst)
 

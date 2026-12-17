@@ -83,7 +83,7 @@ test(rag): add pytest suite for recursive chunking overlap
 - **Error Handling**: Use explicit FastAPI `HTTPException` with informative error messages and accurate status codes. Never use generic bare `except: pass`.
 
 ### 3.2. JavaScript / React (Frontend)
-- **Framework**: React 18 with functional components and hooks (`useState`, `useEffect`, `useContext`).
+- **Framework**: React 19 with functional components, hooks (`useState`, `useEffect`, `useContext`), and route-level `React.lazy()` + `<Suspense fallback={<PageLoader />}>` code-splitting ([`App.jsx`](file:///home/dell/projects/eduIntel/frontend/src/App.jsx), [`vite.config.js`](file:///home/dell/projects/eduIntel/frontend/vite.config.js)).
 - **Styling**: Adhere to the established CSS variable system in `frontend/src/components/ui/ui.css` (primary colors, card backgrounds, typography, border radii). Do not introduce arbitrary inline styling hacks.
 - **Icons**: Use `lucide-react` icons exclusively for visual consistency.
 - **API Requests**: Centralize HTTP calls through the configured Axios client in `frontend/src/api/client.js` with automated JWT header injection.
@@ -94,12 +94,13 @@ test(rag): add pytest suite for recursive chunking overlap
 
 Before any pull request is merged into `develop/production-readiness`:
 
-1. **Automated CI Checks Passing**: All 4 quality gates in [`.github/workflows/ci.yml`](file:///home/dell/projects/eduIntel/.github/workflows/ci.yml) pass cleanly:
-   - **`lint`**: Backend `ruff check .` (Python 3.12, 0 errors) and frontend `npm run lint` (Node 20 / ESLint 9, 0 errors).
+1. **Automated CI Checks Passing**: All 5 quality and release gates in [`.github/workflows/ci.yml`](file:///home/dell/projects/eduIntel/.github/workflows/ci.yml) pass cleanly:
+   - **`lint`**: Backend `ruff check . ../scripts/dr_helper.py ../scripts/prod_smoke_test.py` (Python 3.12, 0 errors) and frontend `npm run lint` (Node 20 / ESLint 9, 0 errors).
    - **`security`**: Gitleaks secret scan across git history, Bandit SAST (`bandit -r app/ -ll -ii` with zero Medium/High findings), `pip-audit`, and `npm audit`.
-   - **`backend`**: PostgreSQL 16 service, unprivileged `eduintel_app` role provisioning, `alembic upgrade head`, loopback-filtered network guard, 608/608 pytest suite passing, and coverage ratchet enforcement (`--cov-fail-under=66`).
-   - **`frontend`**: All 19 Vitest portal and auth tests passing, Node.js SEC-11 demo mode security audit (8 tests), and `npm run build` production compilation succeeding.
-2. **Zero Application Regression**: All 608 backend and 19 frontend unit/integration tests pass cleanly with zero state residue across tests.
+   - **`backend`**: PostgreSQL 16 + Redis 7.2 services, unprivileged `eduintel_app` & daemon role provisioning, `alembic upgrade head` (35 revisions), offline RAG benchmark, loopback-filtered network guard, `1,306/1,306` pytest suite passing (`79.58%` coverage), and coverage ratchet enforcement (`--cov-fail-under=66`).
+   - **`frontend`**: All 26 Vitest portal, error-boundary, and lazy-routing tests passing (9 suites), Node.js SEC-11 demo mode security audit (8 tests), and `npm run build` code-split production compilation succeeding with zero chunk warnings.
+   - **`release_gates`**: Production Docker builds (`eduintel-backend:ci` / `eduintel-frontend:ci`), non-root UID `10001` & zero-`gcc` checks, live container Google RE2 DFA verification, `Caddyfile.prod` validation, Trivy (`--severity CRITICAL --exit-code 1`), DR script syntax, `docker-compose.prod.yml`, `amtool`/`promtool`, and Terraform schema validation.
+2. **Zero Application Regression**: All 1,306 backend and 26 frontend unit/integration tests pass cleanly with zero state residue across tests.
 3. **Zero Hardcoded Secrets**: Scanned to confirm no passwords, JWT secret keys, Gemini API tokens, or cloud credentials exist in commit diffs.
 4. **Database Migration Safety**: If models were updated, a valid Alembic migration is included with tested `upgrade()` and `downgrade()` methods.
 5. **Documentation Updated**: Relevant markdown documents under `docs/` (e.g. `route-inventory.md`, `feature-matrix.md`, `testing-strategy.md`, `authorization-matrix.md`) are updated to reflect the new state.

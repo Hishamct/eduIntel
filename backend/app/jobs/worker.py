@@ -22,6 +22,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from arq.connections import RedisSettings
+from opentelemetry import context as otel_context
+from opentelemetry.trace import SpanKind, Status, StatusCode
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
@@ -42,6 +44,23 @@ from app.jobs.telemetry import (
     sync_metrics_to_redis,
     worker_metrics,
 )
+from app.observability.langfuse import init_langfuse, shutdown_langfuse
+from app.observability.logging import (
+    configure_structured_logging,
+    reset_correlation_id,
+    set_correlation_id,
+)
+from app.observability.metrics import PrometheusWorkerSink
+from app.observability.otel import (
+    OTelWorkerTelemetrySink,
+    extract_trace_context,
+    get_tracer,
+    init_opentelemetry,
+    shutdown_opentelemetry,
+)
+from app.observability.sentry import SentryWorkerSink, init_sentry, shutdown_sentry
+from app.realtime.pubsub import publish_user_event
+from app.realtime.schemas import build_job_status_envelope
 
 logger = logging.getLogger("app.jobs.worker")
 
@@ -276,6 +295,41 @@ def _sanitize_error_message(exc: BaseException, limit: int = 1000) -> str:
     return msg[:limit]
 
 
+async def _emit_job_status_event(
+    *,
+    claimed: ClaimedJobRecord,
+    worker_id: str,
+    status_value: str,
+    detail: str | None = None,
+) -> None:
+    """Best-effort fail-soft live `job.status` notification strictly after PG commit."""
+    payload = claimed.payload or {}
+    raw_user_id = (
+        payload.get("_notify_user_id")
+        or payload.get("created_by_user_id")
+        or payload.get("teacher_id")
+        or payload.get("user_id")
+    )
+    if not raw_user_id:
+        return
+    try:
+        envelope = build_job_status_envelope(
+            job_id=str(claimed.job_id),
+            job_type=claimed.job_type,
+            status=status_value,
+            attempt_number=claimed.attempt_number,
+            detail=detail,
+        )
+        await publish_user_event(
+            user_id=str(raw_user_id),
+            institution_id=str(claimed.institution_id),
+            envelope=envelope,
+            origin_worker_id=worker_id,
+        )
+    except Exception as exc:
+        logger.debug("Fail-soft skipped job.status push job_id=%s: %s", claimed.job_id, exc)
+
+
 def _compute_backoff_seconds(backoff_base: int, attempt_number: int) -> float:
     exp = min(max(attempt_number - 1, 0), 10)
     base_delay = float(backoff_base * (1 << exp))
@@ -375,6 +429,17 @@ async def process_job_delivery(
     handler_timeout = definition.timeout_seconds if definition else timeout_secs
     exec_started_at = time.monotonic()
 
+    raw_payload = dict(claimed.payload or {})
+    telemetry_carrier = raw_payload.get("_telemetry")
+    handler_payload = {k: v for k, v in raw_payload.items() if k != "_telemetry"}
+
+    parent_ctx, inherited_corr_id = extract_trace_context(
+        telemetry_carrier if isinstance(telemetry_carrier, dict) else None
+    )
+    corr_token = set_correlation_id(inherited_corr_id) if inherited_corr_id else None
+    ctx_token = otel_context.attach(parent_ctx)
+    tracer = get_tracer("app.jobs.worker")
+
     stop_hb = asyncio.Event()
     hb_task = asyncio.create_task(
         _heartbeat_loop(
@@ -388,148 +453,174 @@ async def process_job_delivery(
         )
     )
 
-    try:
-        if definition is None:
-            raise NonRetryableJobError(f"Unregistered job_type '{claimed.job_type}'")
+    with tracer.start_as_current_span(
+        f"jobs.execute.{claimed.job_type}",
+        kind=SpanKind.CONSUMER,
+        attributes={
+            "job.id": str(claimed.job_id),
+            "job.type": claimed.job_type,
+            "job.attempt_number": claimed.attempt_number,
+            "institution.id": str(claimed.institution_id),
+        },
+    ) as job_span:
+        if inherited_corr_id:
+            job_span.set_attribute("eduintel.correlation_id", inherited_corr_id)
+        try:
+            if definition is None:
+                raise NonRetryableJobError(f"Unregistered job_type '{claimed.job_type}'")
 
-        async with daemon_tenant_session_scope(session_factory, claimed.institution_id) as tenant_db:
-            exec_ctx = JobExecutionContext(
-                job_id=claimed.job_id,
-                institution_id=claimed.institution_id,
-                job_type=claimed.job_type,
-                payload=claimed.payload,
-                attempt_number=claimed.attempt_number,
-                attempt_id=claimed.attempt_id,
-                worker_id=worker_id,
-                db=tenant_db,
-                session_factory=session_factory,
-            )
-            result_summary = await asyncio.wait_for(
-                definition.handler(exec_ctx),
-                timeout=float(handler_timeout),
-            )
-
-        # Success persistence inside tenant-scoped RLS session
-        async with daemon_tenant_session_scope(session_factory, claimed.institution_id) as finish_db:
-            await finish_db.execute(
-                _COMPLETE_ATTEMPT_SQL,
-                {
-                    "attempt_id": claimed.attempt_id,
-                    "job_id": claimed.job_id,
-                    "institution_id": claimed.institution_id,
-                },
-            )
-            await finish_db.execute(
-                _COMPLETE_JOB_SQL,
-                {
-                    "job_id": claimed.job_id,
-                    "institution_id": claimed.institution_id,
-                    "worker_id": worker_id,
-                    "result_summary": result_summary if isinstance(result_summary, dict) else None,
-                },
-            )
-        elapsed_ms = (time.monotonic() - exec_started_at) * 1000.0
-        await _record_worker_outcome(
-            redis_client,
-            outcome="completed",
-            job_type=claimed.job_type,
-            attempt_number=claimed.attempt_number,
-            duration_ms=elapsed_ms,
-        )
-        return "completed"
-
-    except Exception as exc:
-        elapsed_ms = (time.monotonic() - exec_started_at) * 1000.0
-        sanitized_err = _sanitize_error_message(exc)
-        is_non_retryable = isinstance(exc, NonRetryableJobError)
-        logger.warning(
-            "Background job failed: job_id=%s type=%s attempt=%d non_retryable=%s err=%s",
-            claimed.job_id,
-            claimed.job_type,
-            claimed.attempt_number,
-            is_non_retryable,
-            sanitized_err,
-        )
-
-        async with daemon_tenant_session_scope(session_factory, claimed.institution_id) as fail_db:
-            await fail_db.execute(
-                _FAIL_ATTEMPT_SQL,
-                {
-                    "attempt_id": claimed.attempt_id,
-                    "job_id": claimed.job_id,
-                    "institution_id": claimed.institution_id,
-                    "error_message": sanitized_err,
-                },
-            )
-            limits_row = (
-                await fail_db.execute(
-                    _FETCH_JOB_LIMITS_SQL,
-                    {"job_id": claimed.job_id, "institution_id": claimed.institution_id},
-                )
-            ).fetchone()
-            max_attempts = int(limits_row.max_attempts) if limits_row else settings.JOB_DEFAULT_MAX_ATTEMPTS
-            backoff_base = int(limits_row.backoff_base_seconds) if limits_row else settings.JOB_BACKOFF_BASE_SECONDS
-
-            if is_non_retryable or claimed.attempt_number >= max_attempts:
-                await fail_db.execute(
-                    _FAIL_JOB_TERMINAL_SQL,
-                    {
-                        "job_id": claimed.job_id,
-                        "institution_id": claimed.institution_id,
-                        "worker_id": worker_id,
-                        "error_summary": sanitized_err,
-                    },
-                )
-                await _record_worker_outcome(
-                    redis_client,
-                    outcome="failed",
+            async with daemon_tenant_session_scope(session_factory, claimed.institution_id) as tenant_db:
+                exec_ctx = JobExecutionContext(
+                    job_id=claimed.job_id,
+                    institution_id=claimed.institution_id,
                     job_type=claimed.job_type,
+                    payload=handler_payload,
                     attempt_number=claimed.attempt_number,
-                    duration_ms=elapsed_ms,
-                    error_type=type(exc).__name__,
+                    attempt_id=claimed.attempt_id,
+                    worker_id=worker_id,
+                    db=tenant_db,
+                    session_factory=session_factory,
                 )
-                return "failed"
+                result_summary = await asyncio.wait_for(
+                    definition.handler(exec_ctx),
+                    timeout=float(handler_timeout),
+                )
 
-            delay_seconds = _compute_backoff_seconds(backoff_base, claimed.attempt_number)
-            retry_row = (
-                await fail_db.execute(
-                    _SCHEDULE_RETRY_JOB_SQL,
+            # Success persistence inside tenant-scoped RLS session
+            async with daemon_tenant_session_scope(session_factory, claimed.institution_id) as finish_db:
+                await finish_db.execute(
+                    _COMPLETE_ATTEMPT_SQL,
+                    {
+                        "attempt_id": claimed.attempt_id,
+                        "job_id": claimed.job_id,
+                        "institution_id": claimed.institution_id,
+                    },
+                )
+                await finish_db.execute(
+                    _COMPLETE_JOB_SQL,
                     {
                         "job_id": claimed.job_id,
                         "institution_id": claimed.institution_id,
                         "worker_id": worker_id,
-                        "delay_seconds": delay_seconds,
-                        "error_summary": sanitized_err,
+                        "result_summary": result_summary if isinstance(result_summary, dict) else None,
                     },
                 )
-            ).fetchone()
-            if retry_row is not None:
-                await fail_db.execute(
-                    _UPSERT_RETRY_OUTBOX_SQL,
-                    {
-                        "job_id": claimed.job_id,
-                        "institution_id": claimed.institution_id,
-                        "queue_name": str(retry_row.queue_name),
-                        "payload": dict(retry_row.payload or {}),
-                        "delay_seconds": delay_seconds,
-                    },
-                )
+            elapsed_ms = (time.monotonic() - exec_started_at) * 1000.0
             await _record_worker_outcome(
                 redis_client,
-                outcome="retrying",
+                outcome="completed",
+                job_type=claimed.job_type,
+                attempt_number=claimed.attempt_number,
+                duration_ms=elapsed_ms,
+            )
+            await _emit_job_status_event(
+                claimed=claimed,
+                worker_id=worker_id,
+                status_value="COMPLETED",
+            )
+            job_span.set_attribute("job.outcome", "completed")
+            job_span.set_status(Status(StatusCode.OK))
+            return "completed"
+
+        except Exception as exc:
+            elapsed_ms = (time.monotonic() - exec_started_at) * 1000.0
+            sanitized_err = _sanitize_error_message(exc)
+            is_non_retryable = isinstance(exc, NonRetryableJobError)
+            job_span.set_attribute("error.type", type(exc).__name__)
+            logger.warning(
+                "Background job failed: job_id=%s type=%s attempt=%d non_retryable=%s err=%s",
+                claimed.job_id,
+                claimed.job_type,
+                claimed.attempt_number,
+                is_non_retryable,
+                sanitized_err,
+            )
+
+            failure_outcome = "retrying"
+            async with daemon_tenant_session_scope(session_factory, claimed.institution_id) as fail_db:
+                await fail_db.execute(
+                    _FAIL_ATTEMPT_SQL,
+                    {
+                        "attempt_id": claimed.attempt_id,
+                        "job_id": claimed.job_id,
+                        "institution_id": claimed.institution_id,
+                        "error_message": sanitized_err,
+                    },
+                )
+                limits_row = (
+                    await fail_db.execute(
+                        _FETCH_JOB_LIMITS_SQL,
+                        {"job_id": claimed.job_id, "institution_id": claimed.institution_id},
+                    )
+                ).fetchone()
+                max_attempts = int(limits_row.max_attempts) if limits_row else settings.JOB_DEFAULT_MAX_ATTEMPTS
+                backoff_base = int(limits_row.backoff_base_seconds) if limits_row else settings.JOB_BACKOFF_BASE_SECONDS
+
+                if is_non_retryable or claimed.attempt_number >= max_attempts:
+                    await fail_db.execute(
+                        _FAIL_JOB_TERMINAL_SQL,
+                        {
+                            "job_id": claimed.job_id,
+                            "institution_id": claimed.institution_id,
+                            "worker_id": worker_id,
+                            "error_summary": sanitized_err,
+                        },
+                    )
+                    failure_outcome = "failed"
+                else:
+                    delay_seconds = _compute_backoff_seconds(backoff_base, claimed.attempt_number)
+                    retry_row = (
+                        await fail_db.execute(
+                            _SCHEDULE_RETRY_JOB_SQL,
+                            {
+                                "job_id": claimed.job_id,
+                                "institution_id": claimed.institution_id,
+                                "worker_id": worker_id,
+                                "delay_seconds": delay_seconds,
+                                "error_summary": sanitized_err,
+                            },
+                        )
+                    ).fetchone()
+                    if retry_row is not None:
+                        await fail_db.execute(
+                            _UPSERT_RETRY_OUTBOX_SQL,
+                            {
+                                "job_id": claimed.job_id,
+                                "institution_id": claimed.institution_id,
+                                "queue_name": str(retry_row.queue_name),
+                                "payload": dict(retry_row.payload or {}),
+                                "delay_seconds": delay_seconds,
+                            },
+                        )
+                    failure_outcome = "retrying"
+
+            await _record_worker_outcome(
+                redis_client,
+                outcome=failure_outcome,
                 job_type=claimed.job_type,
                 attempt_number=claimed.attempt_number,
                 duration_ms=elapsed_ms,
                 error_type=type(exc).__name__,
             )
-            return "retrying"
-    finally:
-        stop_hb.set()
-        hb_task.cancel()
-        try:
-            await hb_task
-        except asyncio.CancelledError:
-            pass
+            await _emit_job_status_event(
+                claimed=claimed,
+                worker_id=worker_id,
+                status_value="FAILED" if failure_outcome == "failed" else "RETRYING",
+                detail=sanitized_err,
+            )
+            job_span.set_attribute("job.outcome", failure_outcome)
+            job_span.set_status(Status(StatusCode.ERROR, type(exc).__name__))
+            return failure_outcome
+        finally:
+            otel_context.detach(ctx_token)
+            if corr_token is not None:
+                reset_correlation_id(corr_token)
+            stop_hb.set()
+            hb_task.cancel()
+            try:
+                await hb_task
+            except asyncio.CancelledError:
+                pass
 
 
 async def execute_background_job(
@@ -591,12 +682,27 @@ async def _worker_liveness_loop(ctx: dict[str, Any]) -> None:
 
 
 async def startup(ctx: dict[str, Any]) -> None:
+    from app.jobs.telemetry import register_telemetry_sink
     from app.observability.quota.adapter import (
         register_main_event_loop,
         set_metered_ai_service,
     )
     from app.observability.quota.engine import TenantQuotaEngine
     from app.observability.quota.service import MeteredAIService
+
+    configure_structured_logging("eduintel-worker")
+    init_opentelemetry("eduintel-worker")
+    init_sentry("eduintel-worker")
+    init_langfuse()
+    otel_sink = OTelWorkerTelemetrySink()
+    prom_sink = PrometheusWorkerSink()
+    sentry_sink = SentryWorkerSink()
+    register_telemetry_sink(otel_sink)
+    register_telemetry_sink(prom_sink)
+    register_telemetry_sink(sentry_sink)
+    ctx["otel_sink"] = otel_sink
+    ctx["prom_sink"] = prom_sink
+    ctx["sentry_sink"] = sentry_sink
 
     register_builtin_job_handlers()
     register_main_event_loop(asyncio.get_running_loop())
@@ -657,6 +763,21 @@ async def shutdown(ctx: dict[str, Any]) -> None:
     engine: AsyncEngine | None = ctx.get("engine")
     if engine is not None:
         await engine.dispose()
+    otel_sink = ctx.get("otel_sink")
+    prom_sink = ctx.get("prom_sink")
+    sentry_sink = ctx.get("sentry_sink")
+    if otel_sink is not None or prom_sink is not None or sentry_sink is not None:
+        from app.jobs.telemetry import unregister_telemetry_sink
+
+        if otel_sink is not None:
+            unregister_telemetry_sink(otel_sink)
+        if prom_sink is not None:
+            unregister_telemetry_sink(prom_sink)
+        if sentry_sink is not None:
+            unregister_telemetry_sink(sentry_sink)
+    shutdown_sentry()
+    shutdown_langfuse()
+    shutdown_opentelemetry()
     logger.info("ARQ worker shut down cleanly.")
 
 

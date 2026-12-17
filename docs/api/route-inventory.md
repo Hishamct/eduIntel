@@ -203,6 +203,7 @@ This inventory documents **88 endpoints** across the routers mounted in the Fast
 | `GET` | `/observability/agent-traces/summary` | `admin` | LangGraph node call count/avg/max latency & recent runs (RLS bound) | `?since_days=30` | `200 OK` (Trace summary) |
 | `GET` | `/observability/agent-traces/{trace_id}` | `admin` | Step-by-step trace trajectory for a single agent run (RLS bound) | None | `200 OK` (`{trace_id, steps}`) |
 | `GET` | `/observability/jobs/summary` | `admin` | Background queue depth by status, wait/execution latency percentiles (`avg`/`p95`/`max`), reliability rates, and sanitized DLQ summary (RLS bound) | `?since_hours=24&dlq_limit=10` | `200 OK` (`JobObservabilitySummaryResponse`) |
+| `GET` | `/metrics` | Optional Bearer (`PROMETHEUS_METRICS_TOKEN`, mandatory in production) | Prometheus 0.0.4 text exposition (HTTP latency/requests, DB pool gauges, Redis/coordination counters, circuit breakers, AI fallback/tokens, and worker queue metrics) | None | `200 OK` (`text/plain; version=0.0.4`) / `401` / `403` / `404` |
 
 ---
 
@@ -232,4 +233,14 @@ This inventory documents **88 endpoints** across the routers mounted in the Fast
 | `POST` | `/platform-admin/finops/reconciliation/run` | Platform Admin | Trigger background sweep of orphaned reservations | None | `200 OK` (`ReconciliationSweeperResult`) |
 | `POST` | `/platform-admin/finops/reconciliation/manual-settle` | Platform Admin | Post manual financial adjustment to tenant ledger | `ManualSettlementRequest` | `200 OK` (`FinancialAdjustmentResponse`) |
 | `GET` | `/platform-admin/finops/audit-trail` | Platform Admin | Query immutable provisioning & settlement audit logs | `?institution_id=...&limit=50` | `200 OK` (`List[ProvisioningAuditLogItem]`) |
+
+---
+
+## 16. Realtime WebSocket Router (`/ws/ticket`, `/ws` & `/health/ws` — Phase 9 Steps 9.1–9.2)
+
+| Method | Path | Auth / Role | Description | Request / Frames | Response / Close Behavior |
+|---|---|:---:|---|---|---|
+| `POST` | `/ws/ticket` | Authenticated (`get_current_user` + `get_tenant_context`, rate limited `ws_ticket_limiter`) | Exchange HTTP cookie/Bearer session for a 30s single-use opaque WebSocket ticket stored as SHA-256 digest in Redis | None (`X-Institution-Id` optional for multi-tenant users) | `200 OK` (`WSTicketResponse`: `ticket`, `expires_in_seconds`, `ws_path`, `institution_id`, `role`) / `401` / `403` / `429` / `503` |
+| `WS` | `/ws` | Single-use `?ticket=` + Origin CSWSH check + short-lived DB check + per-message RBAC | Authenticated persistent versioned WebSocket endpoint closing immediately on invalid ticket (`4401`), bad Origin (`4403`), rate limit (`1013`), or unauthorized client event types (`FORBIDDEN_EVENT`) | `WSInboundEnvelope` JSON text (`<= 64 KiB`) | `WSEnvelope` (`system.welcome`, `system.pong`, `system.error`, `system.closing`) / `1001`, `1003`, `1008`, `1009`, `1013`, `4000`, `4008`, `4401`, `4403` |
+| `GET` | `/health/ws` | Public health diagnostics (zero PII) | Active connection count, draining status, and heartbeat configuration snapshot | None | `200 OK` (`enabled`, `draining`, `active_connections`, `heartbeat_*`) |
 

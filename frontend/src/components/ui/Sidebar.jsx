@@ -24,6 +24,7 @@ export const PORTAL_NAV_ITEMS = {
     { id: 'grading', label: 'Assignments & Grading', icon: 'assignment' },
     { id: 'materials', label: 'Study Materials', icon: 'menu_book' },
     { id: 'exams', label: 'Exam Results', icon: 'grade' },
+    { id: 'live-exams', label: 'Live Exams', icon: 'timer' },
     { id: 'flagged', label: 'Flagged Students', icon: 'flag' },
   ],
   student: [
@@ -31,6 +32,7 @@ export const PORTAL_NAV_ITEMS = {
     { id: 'homework', label: 'Homework', icon: 'assignment' },
     { id: 'doubts', label: 'Doubt Forum', icon: 'forum' },
     { id: 'materials', label: 'Study Materials', icon: 'menu_book' },
+    { id: 'live-exams', label: 'Live Exams', icon: 'timer' },
     { id: 'self-eval', label: 'Self-Evaluation', icon: 'quiz' },
   ],
   platform_admin: [

@@ -244,7 +244,9 @@ In Phase 2 Stages 4 & 5, global multi-institution management was introduced for 
 | `/institutions/me` | `GET` | Authenticated | Scoped to `current_user.id` active institution memberships |
 | `/institutions/current` | `GET` | Authenticated | Resolves caller's current tenant context |
 | `/institutions/{id}` | `GET` | `platform_admin` | Platform Admin only; institution detail and user breakdown |
-| `/institutions/{id}/status` | `PATCH` | `platform_admin` | Platform Admin only; suspend/reactivate institution |
+| `/institutions/{id}/status` | `PATCH` | `platform_admin` | Platform Admin only; suspend/reactivate institution (immediately revokes active tenant WebSockets on suspension) |
+| `/ws/ticket` | `POST` | Authenticated | Exchanges HTTP session + verified `TenantContext` for a 30s single-use SHA-256-indexed opaque WS ticket |
+| `/ws` | `WS` | Ticket + CSWSH Origin + DB re-check | Atomic single-use `GETDEL` redemption, Origin check against `CORS_ORIGINS`, short-lived DB check, per-message RBAC |
 
 ---
 

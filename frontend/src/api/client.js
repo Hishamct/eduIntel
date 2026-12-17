@@ -1,4 +1,5 @@
 import axios from "axios";
+import { captureFrontendException, recordLastCorrelationId } from "../observability/sentry";
 
 const apiClient = axios.create({
   baseURL: import.meta.env.VITE_API_URL || "http://localhost:8000",
@@ -9,9 +10,22 @@ const apiClient = axios.create({
 });
 
 apiClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    const corrId = response?.headers?.["x-correlation-id"] || response?.headers?.["X-Correlation-ID"];
+    if (corrId) {
+      recordLastCorrelationId(corrId);
+    }
+    return response;
+  },
   (error) => {
-    if (error.response && error.response.status === 401) {
+    const corrId =
+      error?.response?.headers?.["x-correlation-id"] || error?.response?.headers?.["X-Correlation-ID"];
+    if (corrId) {
+      recordLastCorrelationId(corrId);
+    }
+
+    const status = error?.response?.status;
+    if (error.response && status === 401) {
       sessionStorage.removeItem("is_authenticated");
       sessionStorage.removeItem("user_role");
       sessionStorage.removeItem("is_platform_admin");
@@ -23,6 +37,12 @@ apiClient.interceptors.response.use(
       if (currentPath !== "/login" && !requestUrl.includes("/auth/login")) {
         window.location.href = "/login";
       }
+    } else if (!error.response || status >= 500) {
+      captureFrontendException(error, {
+        correlationId: corrId,
+        route: error?.config?.url,
+        statusCode: status || "network_error",
+      });
     }
     return Promise.reject(error);
   }

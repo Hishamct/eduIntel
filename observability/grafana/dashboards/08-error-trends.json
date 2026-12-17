@@ -1,0 +1,82 @@
+{
+  "uid": "eduintel-08-error-trends",
+  "title": "08. EduIntel Error Trends, Security Blocks & Circuit Faults",
+  "tags": ["eduintel", "errors", "alerts", "phase-7"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "HTTP 4xx & 5xx Error Rate by Route",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (route, status_class) (rate(eduintel_http_requests_total{status_class=~\"4xx|5xx\"}[5m]))",
+          "legendFormat": "{{status_class}} {{route}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "AI Outcomes: Errors & Guardrail Blocks",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (provider, operation, outcome) (rate(eduintel_ai_requests_total{outcome=~\"error|blocked|timeout\"}[5m]))",
+          "legendFormat": "{{provider}} / {{operation}} ({{outcome}})"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Background Worker Failures & Sink Fault Events",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(eduintel_worker_failed_total[5m])",
+          "legendFormat": "Worker Job Failures / sec"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (event_name) (rate(eduintel_worker_sink_events_total[5m]))",
+          "legendFormat": "Sink Event: {{event_name}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Circuit Breaker Failures & Short-Circuits",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (circuit) (eduintel_circuit_breaker_failure_count)",
+          "legendFormat": "Consecutive Failures: {{circuit}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (circuit) (rate(eduintel_circuit_breaker_short_circuits_total[5m]))",
+          "legendFormat": "Short-Circuits/s: {{circuit}}"
+        }
+      ]
+    }
+  ]
+}

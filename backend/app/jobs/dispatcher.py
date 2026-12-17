@@ -30,6 +30,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.core.config import settings
+from app.core.maintenance import is_maintenance_mode
 from app.jobs.db import (
     create_daemon_engine,
     create_daemon_session_factory,
@@ -39,9 +40,15 @@ from app.jobs.telemetry import (
     clear_daemon_heartbeat,
     default_daemon_instance_id,
     publish_daemon_heartbeat,
+    register_telemetry_sink,
     sync_metrics_to_redis,
+    unregister_telemetry_sink,
     worker_metrics,
 )
+from app.observability.logging import configure_structured_logging
+from app.observability.metrics import PrometheusWorkerSink
+from app.observability.otel import OTelWorkerTelemetrySink, get_tracer, init_opentelemetry, shutdown_opentelemetry
+from app.observability.sentry import SentryWorkerSink, init_sentry, shutdown_sentry
 
 logger = logging.getLogger("app.jobs.dispatcher")
 
@@ -189,59 +196,77 @@ class OutboxDispatcher:
     async def run_once(self) -> int:
         """Executes a single claim -> Redis publish -> dual-fenced ack cycle."""
         started = time.monotonic()
-        claim_token = uuid.uuid4()
-        claimed = await self.claim_batch(claim_token)
-        published: list[ClaimedOutboxItem] = []
-        acked = 0
-        if claimed:
-            published = await self.publish_batch(claimed)
+        if is_maintenance_mode():
+            elapsed_ms = (time.monotonic() - started) * 1000.0
+            worker_metrics.emit_event("dispatcher.quiesced", {"reason": "maintenance_mode"})
+            await publish_daemon_heartbeat(
+                self._redis_pool,
+                role="dispatcher",
+                instance_id=self.instance_id,
+                status="healthy",
+                started_at=self._started_at,
+                last_cycle_ms=elapsed_ms,
+                detail={"queue": self.queue_name, "quiesced": True},
+            )
+            return 0
+        tracer = get_tracer("app.jobs.dispatcher")
+        with tracer.start_as_current_span("jobs.dispatcher.sweep") as sweep_span:
+            claim_token = uuid.uuid4()
+            claimed = await self.claim_batch(claim_token)
+            published: list[ClaimedOutboxItem] = []
+            acked = 0
+            if claimed:
+                published = await self.publish_batch(claimed)
+                if published:
+                    acked = await self.acknowledge_batch(claim_token, published)
+
+            publish_failed = len(claimed) - len(published)
+            elapsed_ms = (time.monotonic() - started) * 1000.0
+            sweep_span.set_attribute("dispatcher.claimed", len(claimed))
+            sweep_span.set_attribute("dispatcher.published", len(published))
+            sweep_span.set_attribute("dispatcher.acked", acked)
+            deltas = {"dispatcher_sweeps_total": 1}
+            if claimed:
+                deltas["dispatcher_claimed_total"] = len(claimed)
             if published:
-                acked = await self.acknowledge_batch(claim_token, published)
+                deltas["dispatcher_published_total"] = len(published)
+            if publish_failed > 0:
+                deltas["dispatcher_publish_failed_total"] = publish_failed
+            if acked > 0:
+                deltas["dispatcher_acked_total"] = acked
 
-        publish_failed = len(claimed) - len(published)
-        elapsed_ms = (time.monotonic() - started) * 1000.0
-        deltas = {"dispatcher_sweeps_total": 1}
-        if claimed:
-            deltas["dispatcher_claimed_total"] = len(claimed)
-        if published:
-            deltas["dispatcher_published_total"] = len(published)
-        if publish_failed > 0:
-            deltas["dispatcher_publish_failed_total"] = publish_failed
-        if acked > 0:
-            deltas["dispatcher_acked_total"] = acked
-
-        for metric_name, delta in deltas.items():
-            worker_metrics.increment(metric_name, delta)
-        worker_metrics.record_duration("dispatcher_sweep_ms", elapsed_ms)
-        worker_metrics.emit_event(
-            "dispatcher.sweep",
-            {
-                "claimed": len(claimed),
-                "published": len(published),
-                "publish_failed": publish_failed,
-                "acked": acked,
-                "duration_ms": round(elapsed_ms, 2),
-            },
-        )
-        await sync_metrics_to_redis(
-            self._redis_pool,
-            counters=deltas,
-            duration_metric=("dispatcher_sweep_ms", elapsed_ms),
-        )
-        await publish_daemon_heartbeat(
-            self._redis_pool,
-            role="dispatcher",
-            instance_id=self.instance_id,
-            status="healthy",
-            started_at=self._started_at,
-            last_cycle_ms=elapsed_ms,
-            detail={
-                "queue": self.queue_name,
-                "last_claimed": len(claimed),
-                "last_acked": acked,
-            },
-        )
-        return acked
+            for metric_name, delta in deltas.items():
+                worker_metrics.increment(metric_name, delta)
+            worker_metrics.record_duration("dispatcher_sweep_ms", elapsed_ms)
+            worker_metrics.emit_event(
+                "dispatcher.sweep",
+                {
+                    "claimed": len(claimed),
+                    "published": len(published),
+                    "publish_failed": publish_failed,
+                    "acked": acked,
+                    "duration_ms": round(elapsed_ms, 2),
+                },
+            )
+            await sync_metrics_to_redis(
+                self._redis_pool,
+                counters=deltas,
+                duration_metric=("dispatcher_sweep_ms", elapsed_ms),
+            )
+            await publish_daemon_heartbeat(
+                self._redis_pool,
+                role="dispatcher",
+                instance_id=self.instance_id,
+                status="healthy",
+                started_at=self._started_at,
+                last_cycle_ms=elapsed_ms,
+                detail={
+                    "queue": self.queue_name,
+                    "last_claimed": len(claimed),
+                    "last_acked": acked,
+                },
+            )
+            return acked
 
     async def run_forever(self, stop_event: asyncio.Event) -> None:
         """Runs continuous outbox polling with bounded failure backoff until stop_event is set."""
@@ -289,6 +314,15 @@ class OutboxDispatcher:
 
 async def run_dispatcher_daemon() -> None:
     """CLI entrypoint running the OutboxDispatcher daemon with graceful shutdown."""
+    configure_structured_logging("eduintel-dispatcher")
+    init_opentelemetry("eduintel-dispatcher")
+    init_sentry("eduintel-dispatcher")
+    otel_sink = OTelWorkerTelemetrySink()
+    prom_sink = PrometheusWorkerSink()
+    sentry_sink = SentryWorkerSink()
+    register_telemetry_sink(otel_sink)
+    register_telemetry_sink(prom_sink)
+    register_telemetry_sink(sentry_sink)
     db_url = resolve_daemon_database_url(
         settings.DISPATCHER_DATABASE_URL,
         daemon_name="eduintel_dispatcher",
@@ -328,9 +362,14 @@ async def run_dispatcher_daemon() -> None:
         )
         await redis_pool.aclose()
         await engine.dispose()
+        unregister_telemetry_sink(otel_sink)
+        unregister_telemetry_sink(prom_sink)
+        unregister_telemetry_sink(sentry_sink)
+        shutdown_sentry()
+        shutdown_opentelemetry()
         logger.info("Outbox dispatcher shut down cleanly.")
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
+    configure_structured_logging("eduintel-dispatcher")
     asyncio.run(run_dispatcher_daemon())

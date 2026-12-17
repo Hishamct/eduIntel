@@ -1,6 +1,6 @@
 # EduIntel AI — Feature Status Matrix
 
-This matrix provides an exhaustive, source-verified audit of all capabilities across EduIntel AI's **18 backend modules** and **23 frontend views** on branch `develop/production-readiness`.
+This matrix provides an exhaustive, source-verified audit of all capabilities across EduIntel AI's **18 backend modules** and **28 routed frontend views** on branch `develop/production-readiness`.
 
 ---
 
@@ -86,11 +86,12 @@ This matrix provides an exhaustive, source-verified audit of all capabilities ac
 | **`guardrails`**| Socratic Anti-Cheating Interceptor | 🟢 Implemented | [`backend/app/guardrails/anti_cheating.py`](file:///home/dell/projects/eduIntel/backend/app/guardrails/anti_cheating.py) | Flags direct-solution prompts (`was_socratic_redirected = True`). |
 | **`observability`**| LLM Token & INR Cost Tracking | 🟢 Implemented | [`backend/app/observability/service.py`](file:///home/dell/projects/eduIntel/backend/app/observability/service.py) | Calculates input/output tokens and expenditure in ₹ per request. |
 | **`observability`**| Agent Execution Trace & Worker Job Telemetry | 🟢 Implemented | [`backend/app/observability/router.py`](file:///home/dell/projects/eduIntel/backend/app/observability/router.py) | Captures LangGraph node traces (`tracing.py`) and RLS-scoped background job latency/throughput/DLQ summaries (`/observability/jobs/summary`). |
+| **`observability`**| Phase 7 Full Telemetry Stack (OTel, Prometheus, Sentry, Langfuse, Jaeger/Grafana) | 🟢 Implemented | [`backend/app/observability/`](file:///home/dell/projects/eduIntel/backend/app/observability/otel.py) | End-to-end OTel `X-Correlation-ID` + SQL spans, Bearer-gated Prometheus `/metrics`, PII-scrubbed Sentry + React ErrorBoundary, PII-scrubbed Langfuse AI/RAG telemetry, Docker Compose monitoring profile (`observability/`), and Step 7.6 index/query/bundle optimizations. |
 | **`gateway`** | External API / MCP Reverse Proxy Gateway | 🔵 Planned | [`backend/app/gateway/`](file:///home/dell/projects/eduIntel/backend/app/gateway/) | Boundary reserved for API rate limiting, Kong/Envoy, or third-party webhooks. |
 
 ---
 
-## 2. Frontend Application Matrix (21 Verified Views)
+## 2. Frontend Application Matrix (28 Routed Views & Guards)
 
 ### Authentication & Common Views
 
@@ -101,6 +102,7 @@ This matrix provides an exhaustive, source-verified audit of all capabilities ac
 | `/password-reset` | `PasswordReset.jsx` | Public | 🟢 Implemented | [`frontend/src/pages/auth/PasswordReset.jsx`](file:///home/dell/projects/eduIntel/frontend/src/pages/auth/PasswordReset.jsx) | Integrated request & reset flow with token entry. |
 | Floating Widget | `PortalAssistantWidget.jsx` | Authenticated | 🟢 Implemented | [`frontend/src/components/PortalAssistantWidget.jsx`](file:///home/dell/projects/eduIntel/frontend/src/components/PortalAssistantWidget.jsx) | Global conversational help widget embedded across pages. |
 | Guard | `ProtectedRoute.jsx` | Authenticated | 🟢 Implemented | [`frontend/src/components/ProtectedRoute.jsx`](file:///home/dell/projects/eduIntel/frontend/src/components/ProtectedRoute.jsx) | Route wrapper validating JWT token presence before rendering. |
+| Boundary & Loader | `ErrorBoundary.jsx`, `PageLoader.jsx` | Global | 🟢 Implemented | [`frontend/src/components/ErrorBoundary.jsx`](file:///home/dell/projects/eduIntel/frontend/src/components/ErrorBoundary.jsx) | Scrubbed Sentry crash fallback with `X-Correlation-ID` reference and `<Suspense>` fallback for 27 lazy routes. |
 
 ### Student Portal
 
@@ -130,6 +132,7 @@ This matrix provides an exhaustive, source-verified audit of all capabilities ac
 | `/admin/dashboard` | `AdminDashboard.jsx` | `admin` | 🟢 Implemented | [`frontend/src/pages/admin/AdminDashboard.jsx`](file:///home/dell/projects/eduIntel/frontend/src/pages/admin/AdminDashboard.jsx) | High-level KPI analytics, institute financial summaries, and quick links. |
 | `/admin/ai-assistant` | `AdminAssistant.jsx` | `admin` | 🟢 Implemented | [`frontend/src/pages/admin/AdminAssistant.jsx`](file:///home/dell/projects/eduIntel/frontend/src/pages/admin/AdminAssistant.jsx) | Natural language conversational query assistant using safe reporting tools. |
 | `/admin/llm-usage` | `LlmUsage.jsx` | `admin` | 🟢 Implemented | [`frontend/src/pages/admin/LlmUsage.jsx`](file:///home/dell/projects/eduIntel/frontend/src/pages/admin/LlmUsage.jsx) | Token consumption telemetry, provider breakdown, and expenditure in ₹. |
+| `/admin/finops` | `FinOpsDashboard.jsx` | `admin` | 🟢 Implemented | [`frontend/src/pages/admin/FinOpsDashboard.jsx`](file:///home/dell/projects/eduIntel/frontend/src/pages/admin/FinOpsDashboard.jsx) | Tenant FinOps quota ceilings, reservation reconciliation status, and daily INR exposure. |
 | `/admin/agent-traces` | `AgentTraces.jsx` | `admin` | 🟢 Implemented | [`frontend/src/pages/admin/AgentTraces.jsx`](file:///home/dell/projects/eduIntel/frontend/src/pages/admin/AgentTraces.jsx) | LangGraph execution graph viewer, node latency, and tool traces. |
 | `/admin/students` | `StudentRecords.jsx` | `admin` | 🟢 Implemented | [`frontend/src/pages/admin/StudentRecords.jsx`](file:///home/dell/projects/eduIntel/frontend/src/pages/admin/StudentRecords.jsx) | Student enrollment rosters, profile details, and fee balances. |
 | `/admin/alerts` | `RiskAlerts.jsx` | `admin` | 🟢 Implemented | [`frontend/src/pages/admin/RiskAlerts.jsx`](file:///home/dell/projects/eduIntel/frontend/src/pages/admin/RiskAlerts.jsx) | Institute-wide at-risk student monitoring and automated report triggers. |
@@ -144,6 +147,7 @@ This matrix provides an exhaustive, source-verified audit of all capabilities ac
 |---|---|:---:|:---:|---|---|
 | `/platform-admin/dashboard` | `PlatformAdminDashboard.jsx` | `platform_admin` | 🟢 Implemented | [`frontend/src/pages/platform-admin/PlatformAdminDashboard.jsx`](file:///home/dell/projects/eduIntel/frontend/src/pages/platform-admin/PlatformAdminDashboard.jsx) | Global multi-institution metrics, aggregate active user stats, active vs suspended summaries. |
 | `/platform-admin/institutions` | `PlatformAdminInstitutions.jsx` | `platform_admin` | 🟢 Implemented | [`frontend/src/pages/platform-admin/PlatformAdminInstitutions.jsx`](file:///home/dell/projects/eduIntel/frontend/src/pages/platform-admin/PlatformAdminInstitutions.jsx) | Institution roster, search, status toggles, atomic onboarding modal with email validation and secure one-time activation token display. |
+| `/platform-admin/finops` | `PlatformFinOps.jsx` | `platform_admin` | 🟢 Implemented | [`frontend/src/pages/platform-admin/PlatformFinOps.jsx`](file:///home/dell/projects/eduIntel/frontend/src/pages/platform-admin/PlatformFinOps.jsx) | Platform-wide multi-institution quota plans, pricing version activations, and INR financial audit controls. |
 
 ---
 

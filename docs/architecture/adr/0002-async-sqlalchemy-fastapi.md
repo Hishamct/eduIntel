@@ -28,6 +28,9 @@ We chose **SQLAlchemy 2.0 AsyncIO** coupled with the high-performance **`asyncpg
   - `pool_timeout = settings.DB_POOL_TIMEOUT` (Default: 30 seconds wait before raising `TimeoutError`)
   - `pool_recycle = settings.DB_POOL_RECYCLE` (Default: 1800 seconds / 30 minutes to recycle stale sockets)
   - `pool_pre_ping = settings.DB_POOL_PRE_PING` (Default: True, transparently pings `SELECT 1` to discard severed sockets)
+  - `pool_use_lifo = settings.DB_POOL_USE_LIFO` (Default: True [Step 7.6], reuses warm connections under burst load)
+  - `connect_args = build_engine_connect_args()` (`server_settings: {"statement_timeout": "30000"}` via `DB_STATEMENT_TIMEOUT_MS`, aborting runaway analytical queries at `30s`)
+  - Daemon Engines (`app/jobs/db.py`): Configured via `JOB_DAEMON_DB_POOL_SIZE = 5` and `JOB_DAEMON_DB_MAX_OVERFLOW = 5` sharing `pool_use_lifo` and `statement_timeout`
   - `echo = settings.DB_ECHO` (Default: False, prevents PII and student records leakage to stdout)
 - **Pool Sizing Mathematics**: Sized to prevent PostgreSQL connection storms (`sorry, too many clients already`):
   $$P_{\text{pool}} = \left\lfloor \frac{C_{\text{max}} - C_{\text{reserve}}}{W_{\text{workers}}} \right\rfloor = \left\lfloor \frac{100 - 20}{4} \right\rfloor = 20\text{ max per worker}$$

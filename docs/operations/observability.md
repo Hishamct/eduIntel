@@ -157,10 +157,100 @@ Protected by `require_role("admin")`, `require_tenant_role("admin")`, and `get_t
 
 ---
 
-## 7. Phase 7 Observability Roadmap
+## 7. Phase 7 Observability Architecture & Step Progress
 
 In Phase 7 (Observability, Tracing & Performance Optimization), the full observability stack attaches to Phase 6 telemetry hooks without duplicating responsibilities:
-1. **OpenTelemetry + Jaeger**: HTTP, DB, LangGraph, and worker span trace context propagation (`X-Correlation-ID` & W3C `traceparent`).
-2. **Prometheus & Grafana**: Scrape `/metrics` (via `render_prometheus_metrics()` and app metrics) and provision dashboards for system health, Redis/worker queues, AI fallback rates, and alert rules.
-3. **Langfuse & Sentry**: Dedicated AI trace evaluation (Langfuse) and PII-scrubbed exception reporting integrated with `WorkerTelemetrySink` hooks (Sentry).
+
+### 7.1 Structured Logging, `X-Correlation-ID` & OpenTelemetry Core Tracing (Implemented)
+- **Validated Correlation Context & Secret-Redacted JSON Logging (`backend/app/observability/logging.py`):**
+  - Every HTTP request passes through `tracing_and_correlation_middleware` in [`backend/app/main.py`](file:///home/dell/projects/eduIntel/backend/app/main.py), validating inbound `X-Correlation-ID` (`^[a-zA-Z0-9._-]{8,64}$`) or generating a fresh 32-hex ID to prevent CRLF/log-forging spoofing, and returning `X-Correlation-ID` + W3C `traceparent` headers.
+  - `CorrelationContextFilter` enriches Python `LogRecord` objects with `correlation_id`, active OTel `trace_id`, `span_id`, `service`, and `environment`.
+  - `JsonLogFormatter` masks `Bearer` tokens, JWT strings (`eyJ...`), and inline secret/password parameters before emitting structured JSON lines.
+- **OpenTelemetry Core, SQLAlchemy & LangGraph Instrumentation (`backend/app/observability/otel.py` & `tracing.py`):**
+  - `init_opentelemetry()` uses a reloadable `_ManagedSpanProcessor` with `TraceIdRatioBased` sampling and exports over OTLP gRPC strictly when `OTEL_ENABLED=true` and `OTEL_EXPORTER_OTLP_ENDPOINT` are explicitly set (opening zero network sockets under offline tests).
+  - HTTP spans normalize names post-routing to low-cardinality templates (`METHOD /route/{param}`, or `METHOD UNMATCHED` for unknown paths).
+  - `instrument_sqlalchemy_engine()` instruments both `backend/app/core/database.py` and daemon `create_daemon_engine()` (`app/jobs/db.py`), stripping string/numeric SQL literals (`'?'` / `?`) and omitting all bind parameters.
+  - `@traced_node` wraps LangGraph nodes in `langgraph.node.<name>` child spans while preserving `AgentTraceLog` database state transitions.
+- **Zero-Trust Outbox → ARQ Worker Distributed Tracing (`app/jobs/{service,dispatcher,worker,reaper}.py`):**
+  - `enqueue_job()` injects non-PII `_telemetry` (`traceparent`, `tracestate`, `correlation_id`) into PostgreSQL job/outbox payloads while `OutboxDispatcher` preserves zero-trust Redis pointers (`{job_id, dispatch_token, dispatch_generation}` only).
+  - `process_job_delivery()` restores the parent trace context + `correlation_id` for the execution span (`jobs.execute.<job_type>`), strips `_telemetry` from the payload passed to domain handlers, and bridges worker lifecycle events into OTel span events via `OTelWorkerTelemetrySink`.
+
+### 7.2 Prometheus Metrics Exposition & Cardinality Controls (Implemented — Step 7.2)
+- **Metrics Registry & Worker Sink (`backend/app/observability/metrics.py`):**
+  - Thread-safe counters, gauges, and cumulative histograms enforcing an explicit `FORBIDDEN_LABEL_KEYS` firewall rejecting `user_id`, `institution_id`, `tenant_id`, `session_id`, `job_id`, `trace_id`, `email`, `prompt`, and `raw_path`.
+  - Exports low-cardinality HTTP (`eduintel_http_requests_in_flight`, `eduintel_http_requests_total`, `eduintel_http_request_duration_ms`), live SQLAlchemy pool gauges (`eduintel_db_pool_*`), Redis & `CoordinationMetrics` (`eduintel_redis_*`, `eduintel_coordination_*`), external circuit breaker states (`eduintel_circuit_breaker_*`), AI/LLM request/token/latency/fallback & quota-denial metrics (`eduintel_ai_*`), and merges Redis-backed Phase 6.6 `render_prometheus_metrics()` without duplicate `# TYPE` headers.
+  - Registers `PrometheusWorkerSink` (`eduintel_worker_sink_events_total`) on FastAPI and daemon worker/dispatcher/reaper lifecycles.
+- **Scrape Security (`GET /metrics`):**
+  - Controlled by `PROMETHEUS_METRICS_ENABLED` and optional constant-time Bearer secret `PROMETHEUS_METRICS_TOKEN` (`hmac.compare_digest`), failing closed (`403`) in production if no scrape token is configured, and fail-soft (`eduintel_redis_reachable 0`) when Redis is unreachable.
+
+### 7.3 PII-Scrubbed Sentry Application Error Monitoring (Implemented — Step 7.3)
+- **Backend & Daemons (`backend/app/observability/sentry.py`):**
+  - Integrates `sentry-sdk[fastapi]` (`FastApiIntegration`, `AsyncioIntegration`, `SqlalchemyIntegration`) strictly fail-soft unless `SENTRY_ENABLED=true` and `SENTRY_DSN` are configured, delegating traces (`traces_sample_rate=0.0`) to OpenTelemetry without duplication.
+  - Enforces `send_default_pii=False` and `include_local_variables=False`; recursive `before_send` and `before_breadcrumb` hooks strip auth headers/cookies, sensitive dict keys (`password`, `envelope`, `payload`, `token`, `aadhaar`, `pan`, `email`), stackframe source context (`context_line`, `pre_context`, `post_context`), and reuse `redact_pii()` + `redact_sensitive_log_text()`, tagging every event with `correlation_id` and `trace_id`.
+  - `SentryWorkerSink` captures terminal background DLQ failures (`worker.job_finished` with `outcome="failed"`) and sweep crashes (`dispatcher.sweep_error`, `reaper.sweep_error`).
+- **React Frontend (`frontend/src/observability/sentry.js`, `components/ErrorBoundary.jsx`, `api/client.js`):**
+  - Captures `X-Correlation-ID` response headers on API calls, reports 5xx/network failures and `unhandledrejection` events, wraps the app in `<AppErrorBoundary>` with a clean recovery UI, and scrubs emails/JWTs/Aadhaar/phone patterns + query strings client-side.
+
+### 7.4 PII-Scrubbed Langfuse AI & RAG Observability (Implemented — Step 7.4)
+- **Adapter & Exporter Isolation (`backend/app/observability/langfuse.py`):**
+  - Wraps `langfuse==3.15.0` behind `LangfuseExporterProtocol` (`SDKLangfuseAdapter` in production, `InMemoryLangfuseExporter` in tests), remaining strictly inert unless `LANGFUSE_ENABLED=true` with explicit keys (`LANGFUSE_PUBLIC_KEY` & `LANGFUSE_SECRET_KEY`).
+  - Privacy-first default (`LANGFUSE_LOG_CONTENT=False`): omits raw prompt/output text while capturing `provider`, `model`, `used_fallback` / `fallback_from`, `input_tokens`, `output_tokens`, `latency_ms`, estimated INR cost (`estimate_usage_cost_inr`), `LANGFUSE_PROMPT_VERSION`, active OTel `trace_id`, and `correlation_id`. When `LANGFUSE_LOG_CONTENT=True`, text is double-scrubbed via `sanitize_prompt_for_provider` → `redact_pii` → `redact_sensitive_log_text`.
+- **Pipeline Instrumentation:**
+  - `LLMProviderRegistry` ([`llm_provider.py`](file:///home/dell/projects/eduIntel/backend/app/core/llm_provider.py)): Emits generation telemetry on success, Gemini→Groq failover, guardrail block, and error paths.
+  - `retrieve_and_generate` ([`rag/service.py`](file:///home/dell/projects/eduIntel/backend/app/rag/service.py)): Captures ChromaDB retrieval distance bounds (`min_distance`, `mean_distance`), retrieved chunk counts, `socratic_mode`, `indirect_injection_omitted`, and refusal verdicts.
+  - `@traced_node` ([`tracing.py`](file:///home/dell/projects/eduIntel/backend/app/observability/tracing.py)) & `offline_benchmark.py`: Forwards LangGraph node spans and optional benchmark score publishing (`rag.hit_rate_at_3`, `rag.mean_reciprocal_rank`).
+
+### 7.5 Containerized Observability Stack, Alerts & Provisioned Dashboards (Implemented — Step 7.5)
+- **Docker Compose `observability` Profile ([`docker-compose.yml`](file:///home/dell/projects/eduIntel/docker-compose.yml)):**
+  - Keeps default `docker compose up -d` lightweight while enabling `docker compose --profile observability up -d` to launch `jaeger` (`127.0.0.1:16686`), `otel-collector` (`4317`/`4318`), `prometheus` (`127.0.0.1:9090`), and `grafana` (`127.0.0.1:3001:3000`).
+  - All host UI ports strictly bind to `127.0.0.1`, Grafana credentials read `${GRAFANA_ADMIN_USER:-admin}` / `${GRAFANA_ADMIN_PASSWORD:-eduintel_local_dev}` with sign-ups disabled, and persistent `prometheus_data` / `grafana_data` volumes store local telemetry state.
+- **OTel Collector & Prometheus Rules (`observability/otel-collector/`, `observability/prometheus/`):**
+  - [`observability/otel-collector/config.yaml`](file:///home/dell/projects/eduIntel/observability/otel-collector/config.yaml) ingests OTLP gRPC (`4317`) and HTTP (`4318`) spans through `memory_limiter` + `batch` processors to `jaeger:4317`.
+  - [`observability/prometheus/prometheus.yml`](file:///home/dell/projects/eduIntel/observability/prometheus/prometheus.yml) scrapes `backend:8000/metrics` every `15s` and evaluates 8 alert rules in [`observability/prometheus/alerts.yml`](file:///home/dell/projects/eduIntel/observability/prometheus/alerts.yml) (`EduIntelBackendDown`, `EduIntelHighAPIErrorRate`, `EduIntelHighAPILatencyP95`, `EduIntelDBPoolExhaustion`, `EduIntelRedisUnreachable`, `EduIntelWorkerDaemonMissing`, `EduIntelExternalCircuitOpen`, `EduIntelHighAIFallbackRate`).
+- **Grafana Auto-Provisioning & 8 Dashboards (`observability/grafana/`):**
+  - Auto-provisions Prometheus (`eduintel-prometheus`) and Jaeger (`eduintel-jaeger`) datasources plus 8 JSON dashboards (`01-system-health.json` through `08-error-trends.json`) referencing verified low-cardinality `eduintel_*` metrics and linking RLS-isolated FinOps/job endpoints (`/finops/*`, `/observability/jobs/summary`) for tenant-specific attribution.
+
+### 7.6 Evidence-Driven Performance Optimization & Phase 07 Sign-off (Implemented — Step 7.6)
+- **PostgreSQL 16 Composite Index Migration ([`0035_f6a7b8c9d0e1_add_phase_7_6_performance_indexes.py`](file:///home/dell/projects/eduIntel/backend/alembic/versions/0035_f6a7b8c9d0e1_add_phase_7_6_performance_indexes.py)):**
+  - Added 9 composite B-Tree indexes aligned with hot multi-tenant analytics and chronological listing filters:
+    - `llm_usage_logs`: `(institution_id, created_at)` and `(institution_id, provider, created_at)`
+    - `audit_logs`: `(institution_id, created_at)`
+    - `agent_trace_logs`: `(institution_id, created_at)` and `(institution_id, trace_id, step_order)`
+    - `background_jobs`: `(institution_id, created_at)`
+    - `job_attempts`: `(institution_id, started_at)`
+    - `study_materials`: `(institution_id, created_at)`
+    - `homework_submissions`: `(institution_id, created_at)`
+- **Hot Analytics SQL Consolidation ([`observability/service.py`](file:///home/dell/projects/eduIntel/backend/app/observability/service.py)):**
+  - Collapsed `_get_gemini_quota_status` (`2 -> 1` query) and `_get_groq_quota_status` (`4 -> 1` query) using conditional window aggregations on `ix_llm_usage_logs_inst_provider_created`, cutting `get_llm_usage_summary` from `8 -> 4` SQL roundtrips.
+  - Merged `overview`, `queue_wait_ms`, and `dispatch_lag_ms` in `get_job_observability_summary` into a single conditional pass over `background_jobs`, cutting `get_job_observability_summary` from `8 -> 6` queries.
+- **`EXPLAIN (ANALYZE, BUFFERS)` Verification ([`perf_explain_benchmark.py`](file:///home/dell/projects/eduIntel/backend/scripts/perf_explain_benchmark.py), [`perf_benchmark_results.json`](file:///home/dell/projects/eduIntel/backend/app/observability/perf_benchmark_results.json)):**
+  - Verified against 1,000 multi-tenant synthetic rows in an isolated PG16 transaction: `Index Scan` selected cleanly across `llm_usage_provider_window` (`0.091 ms`), `llm_usage_summary_window` (`0.141 ms`), `audit_logs_window` (`0.024 ms`), `agent_trace_detail_lookup` (`0.013 ms`), and `background_jobs_window_stats` (`0.215 ms`).
+- **Connection Pool & Runaway Query Guardrails ([`database.py`](file:///home/dell/projects/eduIntel/backend/app/core/database.py), [`jobs/db.py`](file:///home/dell/projects/eduIntel/backend/app/jobs/db.py), [`config.py`](file:///home/dell/projects/eduIntel/backend/app/core/config.py)):**
+  - Enabled `DB_POOL_USE_LIFO=True` for warm socket reuse, added configurable `DB_STATEMENT_TIMEOUT_MS=30000` (`server_settings` `statement_timeout`) on both API and daemon engines, and exposed env-configurable `JOB_DAEMON_DB_POOL_SIZE=5` / `JOB_DAEMON_DB_MAX_OVERFLOW=5`.
+- **Frontend Route Code-Splitting & Vendor Chunking ([`App.jsx`](file:///home/dell/projects/eduIntel/frontend/src/App.jsx), [`vite.config.js`](file:///home/dell/projects/eduIntel/frontend/vite.config.js), [`PageLoader.jsx`](file:///home/dell/projects/eduIntel/frontend/src/components/PageLoader.jsx)):**
+  - Kept `/login` eager and converted all remaining 27 route views to `React.lazy()` inside `<Suspense fallback={<PageLoader />}>`, paired with Vite/Rolldown vendor chunks (`vendor-react`, `vendor-sentry`, `vendor-http`).
+  - Reduced initial entry JS chunk from **`816.28 kB` (`188.00 kB` gzip)** with a `> 500 kB` warning down to **`50.97 kB` (`13.20 kB` gzip)** (`-93.8%` entry payload) with zero Vite chunk warnings.
+
+---
+
+### 8.4 Alertmanager Routing & Authenticated Production Metrics Scrape (Implemented — Step 8.4)
+- **Alertmanager (`prom/alertmanager:v0.27.0` — `docker-compose.yml` `--profile observability`):**
+  - Added [`observability/alertmanager/alertmanager.yml`](../../observability/alertmanager/alertmanager.yml) routing `severity="critical"` alerts (`EduIntelBackendDown`, `EduIntelDBPoolExhaustion`, `EduIntelRedisUnreachable`, `EduIntelWorkerDaemonMissing`) to `critical-oncall` (`15s` group wait, `1h` repeat) and `severity="warning"` alerts to `ops-warnings` (`30s` group wait, `4h` repeat).
+  - Configured inhibition rules suppressing noisy downstream warnings (`EduIntelHighAPIErrorRate`, `EduIntelHighAPILatencyP95`) while `EduIntelBackendDown` is active and suppressing `EduIntelWorkerDaemonMissing` during `EduIntelRedisUnreachable`.
+  - Exposed Alertmanager strictly on `127.0.0.1:9093:9093`.
+- **Prometheus Scrape Configurations:**
+  - Wired `alerting: alertmanagers: ["alertmanager:9093"]` in [`observability/prometheus/prometheus.yml`](../../observability/prometheus/prometheus.yml).
+  - Added [`observability/prometheus/prometheus.prod.yml`](../../observability/prometheus/prometheus.prod.yml) configuring `authorization: { type: Bearer, credentials_file: /etc/prometheus/metrics_bearer_token }` for production `/metrics` scraping (`PROMETHEUS_METRICS_TOKEN`).
+- **Incident Response Runbook (Step 8.5):**
+  - Authored [`docs/operations/incident-response-runbook.md`](./incident-response-runbook.md) mapping all 8 core rules in `alerts.yml` (`EduIntelBackendDown`, `EduIntelHighAPIErrorRate`, `EduIntelHighAPILatencyP95`, `EduIntelDBPoolExhaustion`, `EduIntelRedisUnreachable`, `EduIntelWorkerDaemonMissing`, `EduIntelExternalCircuitOpen`, `EduIntelHighAIFallbackRate`) to Alertmanager escalation receivers, triage steps, and rollback actions.
+
+---
+
+### 9.1–9.7 WebSocket Lifecycle, Auth, Pub/Sub, AI Stream, Classroom, Exam & Notification Telemetry (Implemented — Steps 9.1–9.7)
+- **Low-Cardinality Prometheus Metrics (`backend/app/observability/metrics.py`):**
+  - Exports `eduintel_ws_connections_active`, `eduintel_ws_connections_total{outcome}` (including `accepted`, `rejected_origin`, `rejected_unauthorized`, `rejected_forbidden`, `rejected_rate_limit`, `rejected_maintenance`), `eduintel_ws_disconnects_total{reason}`, `eduintel_ws_messages_total{direction,event_type}`, `eduintel_ws_messages_dropped_total{reason}`, `eduintel_ws_heartbeat_timeouts_total`, `eduintel_ws_tickets_total{outcome}` (`issued`, `consumed`, `rejected_invalid`, `unavailable`), `eduintel_ws_pubsub_connected`, `eduintel_ws_pubsub_messages_total{direction,scope}`, `eduintel_ws_pubsub_reconnects_total`, `eduintel_ws_ai_streams_total{outcome}` (`completed`, `truncated`, `blocked`, `cancelled`, `failed`, `rate_limited`, `stream_capped`, `quota_denied`), `eduintel_ws_classroom_events_total{event_type}`, `eduintel_ws_exam_events_total{event_type,outcome}`, and `eduintel_ws_notifications_total{category,outcome}`.
+  - Inbound client `event_type` values pass `normalize_ws_event_type_label()`, collapsing unrecognized types to `"other"` so malformed client frames never trigger TSDB cardinality explosions.
+- **OpenTelemetry & Correlation Continuity (`backend/app/realtime/router.py`):**
+  - Extracts and validates `X-Correlation-ID` on handshake, binds contextvars around the WebSocket receive loop, and emits bounded `ws.connect` and `ws.disconnect` spans without leaving hours-long root spans open.
+
 

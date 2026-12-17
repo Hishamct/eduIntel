@@ -514,17 +514,86 @@ class LLMProviderRegistry:
         Enforces prompt PII minimization prior to dispatch and post-generation output guardrail validation
         (PII masking and metaprompt exfiltration blocking) across both primary Gemini and fallback Groq.
         """
+        from app.observability.langfuse import record_llm_generation
+        from app.observability.metrics import record_ai_call, record_ai_fallback
+
         sanitized_prompt = sanitize_prompt_for_provider(prompt)
+        usage: LLMCallUsage | None = None
+        fallback_from: str | None = None
 
         try:
             raw_text, usage = self.primary.generate_text(sanitized_prompt, config)
         except (ProviderQuotaExhaustedError, ProviderTransientError) as e:
             logger.warning("[LLMProviderRegistry] Primary provider failed (%s). Triggering fallback to Groq.", e)
-            raw_text, usage = self.fallback.generate_text(sanitized_prompt, config)
+            fallback_from = "gemini"
+            record_ai_fallback(from_provider="gemini", to_provider="groq", operation="generate_text")
+            try:
+                raw_text, usage = self.fallback.generate_text(sanitized_prompt, config)
+            except Exception as fb_exc:
+                fb_model = getattr(self.fallback, "model", settings.GROQ_FALLBACK_MODEL)
+                record_ai_call(
+                    provider="groq",
+                    model=fb_model,
+                    operation="generate_text",
+                    outcome="error",
+                )
+                record_llm_generation(
+                    operation="generate_text",
+                    provider="groq",
+                    model=fb_model,
+                    outcome="error",
+                    used_fallback=True,
+                    fallback_from=fallback_from,
+                    sanitized_prompt=sanitized_prompt,
+                    error_type=type(fb_exc).__name__,
+                )
+                raise
+        except Exception as pri_exc:
+            pri_model = getattr(self.primary, "model", settings.GEMINI_MODEL)
+            record_ai_call(
+                provider="gemini",
+                model=pri_model,
+                operation="generate_text",
+                outcome="error",
+            )
+            record_llm_generation(
+                operation="generate_text",
+                provider="gemini",
+                model=pri_model,
+                outcome="error",
+                used_fallback=False,
+                sanitized_prompt=sanitized_prompt,
+                error_type=type(pri_exc).__name__,
+            )
+            raise
 
         from app.guardrails.engine import default_guardrails_engine
 
         out_eval = default_guardrails_engine.evaluate_output(raw_text)
+        outcome = "blocked" if out_eval.blocked else "ok"
+        record_ai_call(
+            provider=usage.provider,
+            model=usage.model,
+            operation="generate_text",
+            outcome=outcome,
+            latency_ms=usage.latency_ms,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+        )
+        record_llm_generation(
+            operation="generate_text",
+            provider=usage.provider,
+            model=usage.model,
+            outcome=outcome,
+            used_fallback=bool(usage.used_fallback or fallback_from),
+            fallback_from=fallback_from,
+            latency_ms=usage.latency_ms,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            sanitized_prompt=sanitized_prompt,
+            sanitized_output=None if out_eval.blocked else out_eval.sanitized_text,
+            error_type=out_eval.block_reason if out_eval.blocked else None,
+        )
         if out_eval.blocked:
             logger.critical("Metaprompt leakage blocked in LLMProviderRegistry: %s", out_eval.block_reason)
             return "Security violation: response blocked due to confidential system prompt leakage.", usage
@@ -538,10 +607,78 @@ class LLMProviderRegistry:
         - Tier 2 (Tool decision failure / malformed output) -> Delegates tool decision to Groq.
         - Tier 3 (Tool execution failure) -> NOT handled here; caller returns error dict without re-invoking LLM.
         """
+        from app.observability.langfuse import record_llm_generation
+        from app.observability.metrics import record_ai_call, record_ai_fallback
+
         sanitized_prompt = sanitize_prompt_for_provider(prompt)
+        fallback_from: str | None = None
 
         try:
-            return self.primary.decide_tools(sanitized_prompt, tools, config)
+            calls, usage = self.primary.decide_tools(sanitized_prompt, tools, config)
         except (ProviderQuotaExhaustedError, ProviderTransientError, ToolDecisionError) as e:
             logger.warning("[LLMProviderRegistry] Primary decide_tools failed (%s). Delegating decision to Groq fallback.", e)
-            return self.fallback.decide_tools(sanitized_prompt, tools, config)
+            fallback_from = "gemini"
+            record_ai_fallback(from_provider="gemini", to_provider="groq", operation="decide_tools")
+            try:
+                calls, usage = self.fallback.decide_tools(sanitized_prompt, tools, config)
+            except Exception as fb_exc:
+                fb_model = getattr(self.fallback, "model", settings.GROQ_FALLBACK_MODEL)
+                record_ai_call(
+                    provider="groq",
+                    model=fb_model,
+                    operation="decide_tools",
+                    outcome="error",
+                )
+                record_llm_generation(
+                    operation="decide_tools",
+                    provider="groq",
+                    model=fb_model,
+                    outcome="error",
+                    used_fallback=True,
+                    fallback_from=fallback_from,
+                    sanitized_prompt=sanitized_prompt,
+                    error_type=type(fb_exc).__name__,
+                )
+                raise
+        except Exception as pri_exc:
+            pri_model = getattr(self.primary, "model", settings.GEMINI_MODEL)
+            record_ai_call(
+                provider="gemini",
+                model=pri_model,
+                operation="decide_tools",
+                outcome="error",
+            )
+            record_llm_generation(
+                operation="decide_tools",
+                provider="gemini",
+                model=pri_model,
+                outcome="error",
+                used_fallback=False,
+                sanitized_prompt=sanitized_prompt,
+                error_type=type(pri_exc).__name__,
+            )
+            raise
+
+        record_ai_call(
+            provider=usage.provider,
+            model=usage.model,
+            operation="decide_tools",
+            outcome="ok",
+            latency_ms=usage.latency_ms,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+        )
+        record_llm_generation(
+            operation="decide_tools",
+            provider=usage.provider,
+            model=usage.model,
+            outcome="ok",
+            used_fallback=bool(usage.used_fallback or fallback_from),
+            fallback_from=fallback_from,
+            latency_ms=usage.latency_ms,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            sanitized_prompt=sanitized_prompt,
+            sanitized_output=f"tool_calls:{len(calls)}",
+        )
+        return calls, usage

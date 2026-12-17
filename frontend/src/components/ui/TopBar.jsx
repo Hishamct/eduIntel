@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { logout } from '../../api/auth';
+import NotificationCenter from '../NotificationCenter';
 import './ui.css';
 
 /**
@@ -24,9 +25,18 @@ export default function TopBar({
     { id: 'logout', label: 'Sign Out', icon: 'logout' }
   ],
   onProfileMenuSelect,
-  showAiMode = true
+  showAiMode = true,
+  enableLiveNotifications
 }) {
   const navigate = useNavigate();
+  const isAuthenticatedSession =
+    typeof window !== 'undefined' &&
+    window.sessionStorage?.getItem('is_authenticated') === 'true' &&
+    window.sessionStorage?.getItem('is_platform_admin') !== 'true';
+  const useLiveNotifications =
+    typeof enableLiveNotifications === 'boolean'
+      ? enableLiveNotifications
+      : isAuthenticatedSession && !onNotificationClick;
   const [internalSearch, setInternalSearch] = useState(searchValue);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const dropdownRef = useRef(null);
@@ -130,53 +140,57 @@ export default function TopBar({
       {/* Right Controls: Notifications & Profile Menu */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
         {/* Notification Bell */}
-        <button
-          onClick={onNotificationClick}
-          title="Notifications"
-          style={{
-            position: 'relative',
-            background: 'rgba(255, 255, 255, 0.8)',
-            border: '1px solid rgba(226, 232, 240, 0.8)',
-            color: '#64748B',
-            cursor: 'pointer',
-            width: '38px',
-            height: '38px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            borderRadius: '50%',
-            transition: 'all 0.15s ease',
-            boxShadow: '0 2px 6px rgba(0,0,0,0.03)'
-          }}
-          onMouseEnter={(e) => {
-            e.currentTarget.style.color = '#0F172A';
-            e.currentTarget.style.backgroundColor = '#FFFFFF';
-            e.currentTarget.style.borderColor = '#CBD5E1';
-          }}
-          onMouseLeave={(e) => {
-            e.currentTarget.style.color = '#64748B';
-            e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.8)';
-            e.currentTarget.style.borderColor = 'rgba(226, 232, 240, 0.8)';
-          }}
-        >
-          <span className="material-symbols-outlined" style={{ fontSize: '20px' }}>
-            notifications
-          </span>
-          {notificationsCount > 0 && (
-            <span
-              style={{
-                position: 'absolute',
-                top: '7px',
-                right: '7px',
-                width: '8px',
-                height: '8px',
-                backgroundColor: '#EF4444',
-                borderRadius: '50%',
-                border: '2px solid #FFFFFF'
-              }}
-            />
-          )}
-        </button>
+        {useLiveNotifications ? (
+          <NotificationCenter enabled initialUnreadCount={0} />
+        ) : (
+          <button
+            onClick={onNotificationClick}
+            title="Notifications"
+            style={{
+              position: 'relative',
+              background: 'rgba(255, 255, 255, 0.8)',
+              border: '1px solid rgba(226, 232, 240, 0.8)',
+              color: '#64748B',
+              cursor: 'pointer',
+              width: '38px',
+              height: '38px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              borderRadius: '50%',
+              transition: 'all 0.15s ease',
+              boxShadow: '0 2px 6px rgba(0,0,0,0.03)'
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.color = '#0F172A';
+              e.currentTarget.style.backgroundColor = '#FFFFFF';
+              e.currentTarget.style.borderColor = '#CBD5E1';
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.color = '#64748B';
+              e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.8)';
+              e.currentTarget.style.borderColor = 'rgba(226, 232, 240, 0.8)';
+            }}
+          >
+            <span className="material-symbols-outlined" style={{ fontSize: '20px' }}>
+              notifications
+            </span>
+            {notificationsCount > 0 && (
+              <span
+                style={{
+                  position: 'absolute',
+                  top: '7px',
+                  right: '7px',
+                  width: '8px',
+                  height: '8px',
+                  backgroundColor: '#EF4444',
+                  borderRadius: '50%',
+                  border: '2px solid #FFFFFF'
+                }}
+              />
+            )}
+          </button>
+        )}
 
         {/* Profile Dropdown Trigger */}
         <div style={{ position: 'relative' }} ref={dropdownRef}>

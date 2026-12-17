@@ -122,12 +122,13 @@ In Phase 5 Step 2, heuristic guardrails were unified into a production-grade `Gu
 - **`PERMISSIVE`**: Developer/testing mode with relaxed bounding.
 - **`EXAM`**: Locked mode preventing any external or guidance assistance during live examination sessions.
 
-### 6.2 Supervised Subprocess ReDoS Guard (`redos_guard.py`)
+### 6.2 Google RE2 Linear-Time DFA & Supervised Subprocess ReDoS Guard (`redos_guard.py`, Step 8.2 / `P8-02-01`)
 To prevent Regular Expression Denial of Service (ReDoS) attacks on regex evaluation:
-- **Fast-Path ($\le 1024$ characters):** Executes directly in-process with minimal overhead.
-- **Supervised Subprocess ($> 1024$ characters):** Dispatches pattern evaluation to an isolated standalone worker process.
-- **Strict 150ms Timeout:** If evaluation exceeds 150ms, the parent kills the subprocess with `SIGTERM`/`SIGKILL` and spawns a fresh worker.
-- **Pool State Preservation:** Unlike `ProcessPoolExecutor` (which breaks the pool on worker termination), the standalone supervised subprocess prevents `BrokenProcessPool` errors, keeping the parent FastAPI application uncorrupted.
+- **Primary Engine (`google-re2` DFA — Production Container):** Compiled in [`backend/Dockerfile`](file:///home/dell/projects/eduIntel/backend/Dockerfile) with `libre2-dev` / `google-re2==1.1.20261208` (`HAVE_RE2 = True`, `'re2' in sys.modules`), using `re2.Options()` (`case_sensitive=False` when `re.IGNORECASE`, `log_errors=False`) so all `52` guardrail patterns (`28` prompt injection + `21` academic cheating + `3` exam keywords) execute in strict linear $O(n)$ time (`0.061 ms` verified on `"a" * 5000 + "!"`).
+- **Startup Verification:** `validate_patterns_at_startup()` checks stdlib syntax, RE2 lookaround/backreference compatibility across all 52 guardrail patterns, and executes uppercase injection probes cleanly; `preflight.py` fails closed when `REQUIRE_RE2_IN_PRODUCTION=True` and `HAVE_RE2=False`.
+- **Fast-Path ($\le 1024$ characters):** When `re2` is absent or bypassed, executes in-process safely on short verified strings.
+- **Supervised Subprocess Fallback ($> 1024$ characters / `force_isolated=True` / Unsupported PCRE Features):** Dispatches evaluation to an isolated standalone worker process with a strict 150ms `SIGTERM`/`SIGKILL` deadline, keeping the parent process immune to `BrokenProcessPool`.
+- **Tracked Non-RE2 Regexes:** PII redaction patterns (`pii_redaction.py`, using `(?<!\d)`/`(?!\d)` lookarounds), log scrubbing (`logging.py`), SQL literal sanitizers (`otel.py`), and admin validators (`admin_assistant.py`) are tracked and latency-tested separately on 10,000-character adversarial inputs.
 
 ### 6.3 Dynamic Lookahead Streaming Buffer & 4-State Lifecycle
 - Streaming token emissions pass through a lookahead sliding buffer (256–512 characters) checking for prompt leakage or PII before characters reach the client's screen.
@@ -137,4 +138,13 @@ To prevent Regular Expression Denial of Service (ReDoS) attacks on regex evaluat
   3. `BLOCKED`: Guardrail violation detected mid-stream; retracts uncommitted buffer and emits `event: blocked`.
   4. `FAILED`: Upstream provider error or connection drop.
 - Staged assistant response persistence ensures zero open database transactions during token streaming.
+
+---
+
+## 7. Phase 7 Error & Telemetry PII Scrubbing Extension
+
+To prevent minor student PII or credentials from leaking out through observability tools:
+- **Backend Sentry (`app/observability/sentry.py`):** Reuses `redact_pii()` and `redact_sensitive_log_text()` inside `before_send` and `before_breadcrumb`, sets `send_default_pii=False` and `include_local_variables=False`, strips cookies/auth headers/encrypted job envelopes, and scrubs stackframe source lines (`context_line`, `pre_context`, `post_context`).
+- **Frontend Sentry (`frontend/src/observability/sentry.js`):** Scrubs emails, JWTs, Bearer tokens, Aadhaar/phone patterns, cookies, and URL query strings before sending browser exceptions.
+- **Langfuse AI & RAG Telemetry (`app/observability/langfuse.py`):** Defaults to metadata-only (`LANGFUSE_LOG_CONTENT=False`); when content logging is enabled, text passes sequentially through `sanitize_prompt_for_provider()` → `redact_pii()` → `redact_sensitive_log_text()` alongside a recursive SDK `mask` function before dispatch.
 

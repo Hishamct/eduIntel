@@ -7,8 +7,22 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
 from app.core.config import settings
+from app.observability.otel import instrument_sqlalchemy_engine
 
 logger = logging.getLogger(__name__)
+
+
+def build_engine_connect_args(statement_timeout_ms: int | None = None) -> dict[str, Any]:
+    """Builds bounded asyncpg connect_args including statement_timeout guardrails."""
+    timeout_ms = (
+        settings.DB_STATEMENT_TIMEOUT_MS
+        if statement_timeout_ms is None
+        else int(statement_timeout_ms)
+    )
+    if timeout_ms > 0:
+        return {"server_settings": {"statement_timeout": str(int(timeout_ms))}}
+    return {}
+
 
 engine = create_async_engine(
     settings.DATABASE_URL,
@@ -18,7 +32,10 @@ engine = create_async_engine(
     pool_timeout=settings.DB_POOL_TIMEOUT,
     pool_recycle=settings.DB_POOL_RECYCLE,
     pool_pre_ping=settings.DB_POOL_PRE_PING,
+    pool_use_lifo=settings.DB_POOL_USE_LIFO,
+    connect_args=build_engine_connect_args(),
 )
+instrument_sqlalchemy_engine(engine)
 AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
 

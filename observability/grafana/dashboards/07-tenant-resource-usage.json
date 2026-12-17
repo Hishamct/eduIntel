@@ -1,0 +1,72 @@
+{
+  "uid": "eduintel-07-tenant-resource-usage",
+  "title": "07. EduIntel Coordination, Streaming Concurrency & Resource Bounds",
+  "tags": ["eduintel", "coordination", "resources", "phase-7"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Stream Concurrency Reservations Acquired Rate",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(eduintel_coordination_stream_reservations_acquired_total[5m])",
+          "legendFormat": "Stream Reservations / sec"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Distributed Rate Limit Blocks Rate",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(eduintel_coordination_rate_limit_blocked_total[5m])",
+          "legendFormat": "Rate Limit Blocks / sec"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Worker Job Throughput vs Retries",
+      "gridPos": { "h": 8, "w": 14, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "eduintel-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(eduintel_worker_completed_total[5m])",
+          "legendFormat": "Completed / sec"
+        },
+        {
+          "refId": "B",
+          "expr": "rate(eduintel_worker_retried_total[5m])",
+          "legendFormat": "Retried / sec"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "text",
+      "title": "High-Cardinality Tenant Isolation Architecture",
+      "gridPos": { "h": 8, "w": 10, "x": 14, "y": 8 },
+      "options": {
+        "mode": "markdown",
+        "content": "### Cardinality Hygiene Guarantee\n\nBy design, **no Prometheus time series carries `institution_id`, `user_id`, `session_id`, or `email` labels**, preventing Prometheus TSDB cardinality explosions.\n\nPer-school tenant resource attribution is queried strictly through PostgreSQL Row-Level Security (RLS) APIs:\n- `GET /observability/jobs/summary` (Tenant-isolated background job metrics)\n- `GET /finops/summary` (Tenant-isolated AI token & INR breakdown)\n\nJaeger spans likewise exclude student PII and raw prompt payloads."
+      }
+    }
+  ]
+}

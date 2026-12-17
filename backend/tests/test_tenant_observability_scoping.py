@@ -191,6 +191,8 @@ class TestObservabilityRouteScopingAndAuth:
             cols = list(stmt.selected_columns)
             if len(cols) == 2:
                 res.one.return_value = (0, 0)
+            elif len(cols) == 4:
+                res.one.return_value = (0, 0, 0, 0)
             elif len(cols) == 6:
                 res.one.return_value = (0, 0, 0, 0.0, 0.0, 0)
             else:
@@ -237,6 +239,8 @@ class TestObservabilityRouteScopingAndAuth:
             cols = list(stmt.selected_columns)
             if len(cols) == 2:
                 res.one.return_value = (0, 0)
+            elif len(cols) == 4:
+                res.one.return_value = (0, 0, 0, 0)
             elif len(cols) == 6:
                 res.one.return_value = (0, 0, 0, 0.0, 0.0, 0)
             else:
@@ -299,6 +303,8 @@ class TestObservabilityRouteScopingAndAuth:
             cols = list(stmt.selected_columns)
             if len(cols) == 2:
                 res.one.return_value = (0, 0)
+            elif len(cols) == 4:
+                res.one.return_value = (0, 0, 0, 0)
             elif len(cols) == 6:
                 res.one.return_value = (0, 0, 0, 0.0, 0.0, 0)
             else:
@@ -348,8 +354,11 @@ class TestObservabilityServiceScopingAndIsolation:
             if len(cols) == 6:
                 # overall_stmt returns one row
                 res.one.return_value = (10, 500, 250, 120.0, 1.25, 1)
+            elif len(cols) == 4:
+                # consolidated groq quota query returns (req_today, req_min, tok_today, tok_min)
+                res.one.return_value = (5, 1, 200, 100)
             elif len(cols) == 2:
-                # tokens_today and tokens_this_minute return 2 values
+                # consolidated gemini quota query returns (used_today, used_this_minute)
                 res.one.return_value = (200, 100)
             else:
                 res.one.return_value = (0,)

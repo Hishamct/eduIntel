@@ -143,6 +143,10 @@ During Phase 5, the agent subsystems were completely hardened against event loop
 - Bounded token reservations are locked in `tenant_ai_quotas` and settled after stream completion via the canonical Level 1 $\to$ Level 3 lock hierarchy.
 - Length-truncated responses are explicitly recorded with `status = 'TRUNCATED'` and emit SSE `event: truncated`.
 
+### 5.5 Interactive WebSocket Streaming & Cancellation (Phase 9 Step 9.4)
+- [`WSAssistantCoordinator`](file:///home/dell/projects/eduIntel/backend/app/realtime/ai_stream.py) extends Portal Assistant streaming onto `WS /ws` (`ai.prompt` / `ai.cancel` $\to$ `ai.started` / `ai.token` / `ai.done` / `ai.error`) for authenticated `student` connections.
+- Reuses `ai_query_limiter`, `_checkout_portal_lease`, `institutional_stream_manager` (`10`-stream/tenant Redis limit), `MeteredRequestContext`, `StreamingValidationBuffer` (`384`-char lookahead holdback), and `_release_lease_when_quiescent` so zero DB sessions stay open during generation and mid-stream `ai.cancel` / socket disconnects unlock Redis and PostgreSQL leases cleanly.
+
 ---
 
 ## 6. Agent Trace Logging & Observability

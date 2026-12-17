@@ -62,7 +62,7 @@ The Container diagram illustrates the high-level technical shape of EduIntel, sh
 ```mermaid
 flowchart TD
     subgraph Client ["Client Browser"]
-        SPA["React 18 Single Page App<br><i>Vite, React Router v6, Axios</i>"]
+        SPA["React 19 Single Page App<br><i>Vite 8 Lazy Routes, React Router v7, Axios, Sentry</i>"]
     end
 
     subgraph Edge ["Edge / Reverse Proxy"]

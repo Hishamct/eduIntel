@@ -24,6 +24,7 @@ from collections import defaultdict
 
 from fastapi import HTTPException, Request, status
 from redis.exceptions import RedisError
+from starlette.requests import HTTPConnection
 
 from app.core.config import settings
 from app.core.coordination import coordination_metrics
@@ -39,11 +40,31 @@ logger = logging.getLogger("app.core.rate_limiter")
 MAX_TRACKED_BUCKETS = 10_000
 
 
-def resolve_client_ip(request: Request, trusted_proxies: set[str] | None = None) -> str:
+def _is_trusted_proxy_peer(
+    peer_ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    proxies: set[str] | list[str] | tuple[str, ...],
+) -> bool:
+    """Return True if peer_ip matches any exact IP or CIDR network in proxies."""
+    for entry in proxies:
+        token = str(entry).strip()
+        if not token:
+            continue
+        try:
+            if "/" in token:
+                if peer_ip in ipaddress.ip_network(token, strict=False):
+                    return True
+            elif peer_ip == ipaddress.ip_address(token):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def resolve_client_ip(request: HTTPConnection, trusted_proxies: set[str] | None = None) -> str:
     """
-    Safely resolve client IP with trusted proxy verification and ipaddress validation.
-    Falls back to connecting peer IP (or 127.0.0.1) if forwarded headers are absent,
-    untrusted, or malformed.
+    Safely resolve client IP with trusted proxy verification (exact IP or CIDR
+    network) and ipaddress validation. Falls back to connecting peer IP (or
+    127.0.0.1) if forwarded headers are absent, untrusted, or malformed.
     """
     proxies = (
         trusted_proxies
@@ -53,11 +74,12 @@ def resolve_client_ip(request: Request, trusted_proxies: set[str] | None = None)
     peer_raw = request.client.host if request.client and request.client.host else "127.0.0.1"
 
     try:
-        normalized_peer = str(ipaddress.ip_address(peer_raw))
+        peer_ip = ipaddress.ip_address(peer_raw)
+        normalized_peer = str(peer_ip)
     except ValueError:
         return "127.0.0.1"
 
-    if normalized_peer not in proxies:
+    if not _is_trusted_proxy_peer(peer_ip, proxies):
         return normalized_peer
 
     forwarded = request.headers.get("x-forwarded-for")
@@ -439,4 +461,20 @@ ocr_extract_limiter = DistributedRateLimiter(
     window_seconds=getattr(settings, "RATE_LIMIT_WINDOW_SECONDS", 60),
     trusted_proxies=set(getattr(settings, "TRUSTED_PROXIES", ["127.0.0.1", "::1"])),
     detail_message="OCR upload rate limit exceeded. Please wait before uploading another image.",
+)
+
+ws_ticket_limiter = DistributedRateLimiter(
+    scope="ws_ticket",
+    requests_limit=getattr(settings, "RATE_LIMIT_WS_TICKET", 30),
+    window_seconds=getattr(settings, "RATE_LIMIT_WINDOW_SECONDS", 60),
+    trusted_proxies=set(getattr(settings, "TRUSTED_PROXIES", ["127.0.0.1", "::1"])),
+    detail_message="Too many WebSocket ticket requests. Please wait before retrying.",
+)
+
+ws_handshake_limiter = DistributedRateLimiter(
+    scope="ws_handshake",
+    requests_limit=getattr(settings, "RATE_LIMIT_WS_HANDSHAKE", 60),
+    window_seconds=getattr(settings, "RATE_LIMIT_WINDOW_SECONDS", 60),
+    trusted_proxies=set(getattr(settings, "TRUSTED_PROXIES", ["127.0.0.1", "::1"])),
+    detail_message="Too many WebSocket connection attempts. Please retry shortly.",
 )

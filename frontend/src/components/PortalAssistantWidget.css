@@ -96,3 +96,15 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+.edu-portal-assistant-stop {
+  background: #b91c1c;
+  color: #fafaf7;
+  border: none;
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}

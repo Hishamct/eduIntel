@@ -20,13 +20,13 @@ This document specifies the migration architecture, revision history, and schema
       await connectable.dispose()
   ```
 - **Tracking Table**: Current migration state is tracked in the `alembic_version` table in PostgreSQL.
-- **Current Head Revision**: `e5f6a7b8c9d0` (`0034_e5f6a7b8c9d0_phase_6_3_async_rag_and_worker_grants.py`).
+- **Current Head Revision**: `f6a7b8c9d0e1` (`0035_f6a7b8c9d0e1_add_phase_7_6_performance_indexes.py`).
 
 ---
 
-## 2. Migration Revision History (34 Revisions)
+## 2. Migration Revision History (35 Revisions)
 
-Below is the chronological sequence of migrations shaping the current database schema, organized with standardized 4-digit sequential numeric prefixes (`0001_` through `0034_`):
+Below is the chronological sequence of migrations shaping the current database schema, organized with standardized 4-digit sequential numeric prefixes (`0001_` through `0035_`):
 
 | Step | Revision ID | Down Revision | Script Name | Core DDL Operations |
 |:---:|---|---|---|---|
@@ -63,7 +63,8 @@ Below is the chronological sequence of migrations shaping the current database s
 | **31**| `b2c3d4e5f6a7` | `a1b2c3d4e5f6` | `0031_b2c3d4e5f6a7_stage7_1r2_final_hardening.py` | Hardens `ai_pricing_activations` with check constraint `activation_seq >= 1` and historical activation sequence ordering. |
 | **32**| `c3d4e5f6a7b8` | `b2c3d4e5f6a7` | `0032_c3d4e5f6a7b8_add_ai_quota_plans_and_provisioning.py` | Creates `ai_quota_plans` catalog, seeds standard subscription tiers, creates `tenant_quota_provisioning_logs` with PostgreSQL immutability trigger. |
 | **33**| `d4e5f6a7b8c9` | `c3d4e5f6a7b8` | `0033_d4e5f6a7b8c9_add_background_job_engine.py` | Creates `background_jobs`, `job_outbox`, `job_attempts` with `FORCE ROW LEVEL SECURITY`; provisions isolated daemon roles (`eduintel_job_definer`, `eduintel_dispatcher`, `eduintel_worker`, `eduintel_reaper`) and 5 `SECURITY DEFINER` PL/pgSQL functions (`fn_claim_outbox_batch`, `fn_acknowledge_outbox_batch`, `fn_resolve_and_claim_job`, `fn_reap_stale_jobs_batch`, `fn_reap_lost_queued_jobs_batch`) with preflight ownership verification. |
-| **34**| `e5f6a7b8c9d0` | `d4e5f6a7b8c9` | `0034_e5f6a7b8c9d0_phase_6_3_async_rag_and_worker_grants.py` | **(HEAD)** Extends `study_materials` with `ingestion_status`, `ingestion_job_id`, `ingestion_error`, and `ingested_at` (with backfill & check constraint); grants surgical RLS-scoped DML privileges to `eduintel_worker` while keeping `eduintel_dispatcher`/`eduintel_reaper` table-isolated. |
+| **34**| `e5f6a7b8c9d0` | `d4e5f6a7b8c9` | `0034_e5f6a7b8c9d0_phase_6_3_async_rag_and_worker_grants.py` | Extends `study_materials` with `ingestion_status`, `ingestion_job_id`, `ingestion_error`, and `ingested_at` (with backfill & check constraint); grants surgical RLS-scoped DML privileges to `eduintel_worker` while keeping `eduintel_dispatcher`/`eduintel_reaper` table-isolated. |
+| **35**| `f6a7b8c9d0e1` | `e5f6a7b8c9d0` | `0035_f6a7b8c9d0e1_add_phase_7_6_performance_indexes.py` | **(HEAD)** Adds 9 evidence-driven composite B-Tree indexes across `llm_usage_logs`, `audit_logs`, `agent_trace_logs`, `background_jobs`, `job_attempts`, `study_materials`, and `homework_submissions` aligned with windowed analytics and chronological listing filters. |
 
 ---
 

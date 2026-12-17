@@ -28,21 +28,41 @@ cd eduintel
 git checkout develop/production-readiness
 ```
 
-### 2.2. Backend Environment Variables (`backend/.env`)
-Create `backend/.env` containing the required configuration parameters:
+### 2.2. Backend & Frontend Environment Templates (`.env.example`)
+Canonical zero-secret templates are checked into source control:
+- [`backend/.env.example`](../../backend/.env.example) — copy to `backend/.env` for local development.
+- [`backend/.env.production.example`](../../backend/.env.production.example) — AWS Secrets Manager / Vault production runtime contract (validated by `python -m app.core.preflight --strict`).
+- [`frontend/.env.example`](../../frontend/.env.example) — Vite build/runtime public variables (`VITE_API_URL`, `VITE_SENTRY_DSN`).
+
+```bash
+cp backend/.env.example backend/.env
+```
+
+Key configuration sections in `backend/.env`:
 
 ```env
 # Relational Database (PostgreSQL 16 via Docker Compose)
 DATABASE_URL=postgresql+asyncpg://eduintel:eduintel_dev@localhost:5432/eduintel
 
-# Database Connection Pooling (AsyncAdaptedQueuePool - ADR-0002)
+# Database Connection Pooling & Safety Guardrails (ADR-0002 & Phase 7.6)
 DB_POOL_SIZE=10
 DB_MAX_OVERFLOW=5
 DB_POOL_TIMEOUT=30
 DB_POOL_RECYCLE=1800
 DB_POOL_PRE_PING=True
+DB_POOL_USE_LIFO=True
+DB_STATEMENT_TIMEOUT_MS=30000
+JOB_DAEMON_DB_POOL_SIZE=5
+JOB_DAEMON_DB_MAX_OVERFLOW=5
 DB_ECHO=False
 MAINTENANCE_FLAG_PATH=/tmp/eduintel_maintenance.flag
+
+# Phase 7 Observability (All fail-soft disabled in offline dev/tests unless enabled)
+OTEL_ENABLED=False
+PROMETHEUS_METRICS_ENABLED=True
+SENTRY_ENABLED=False
+LANGFUSE_ENABLED=False
+LANGFUSE_LOG_CONTENT=False
 
 # Authentication & Security
 JWT_SECRET_KEY=development_jwt_secret_key_change_in_production_min_32_chars
@@ -65,18 +85,18 @@ CHROMA_PERSIST_DIR=chroma_data/
 
 ## 3. Launching Local Services
 
-### Step 1: Start PostgreSQL via Docker Compose
-In the `backend/` directory:
+### Step 1: Start PostgreSQL & Redis via Docker Compose
+From the repository root (`docker-compose.yml`):
 ```bash
-cd backend
-docker compose up -d
+docker compose up -d postgres redis
 
-# Verify PostgreSQL is running and healthy on port 5432
+# Verify PostgreSQL (:5432) and Redis (:6379) are running cleanly
 docker compose ps
 ```
 
 ### Step 2: Initialize Python Virtual Environment
 ```bash
+cd backend
 python3 -m venv venv
 source venv/bin/activate
 pip install --upgrade pip
@@ -84,13 +104,13 @@ pip install -r requirements.txt
 ```
 
 ### Step 3: Run Database Migrations
-Apply all 25 Alembic migrations (revisions 0001 through 0025) to construct the database schema:
+Apply all 35 Alembic migrations (revisions 0001 through 0035) to construct the database schema:
 ```bash
 alembic upgrade head
 
 # Verify active revision reaches head
 alembic current
-# Expected: c9e0f2a1b3c4 (head)
+# Expected: f6a7b8c9d0e1 (head)
 ```
 
 > [!NOTE]
@@ -115,7 +135,7 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 - Interactive Swagger UI: `http://localhost:8000/docs`
 - ReDoc UI: `http://localhost:8000/redoc`
 
-### Step 6: Backup & Disaster Recovery CLI Tools
+### Step 6: Backup, Disaster Recovery & Smoke CLI Tools
 Capture a consistent, authenticated, multi-engine backup bundle:
 ```bash
 ../scripts/backup.sh
@@ -124,6 +144,11 @@ Capture a consistent, authenticated, multi-engine backup bundle:
 Execute an isolated disaster recovery drill into the disposable sandbox on port 5433:
 ```bash
 ../scripts/restore.sh
+```
+
+Run zero-mutation HTTP readiness checks against a running backend (or Caddy edge):
+```bash
+python3 ../scripts/prod_smoke_test.py --base-url http://127.0.0.1:8000
 ```
 
 ---
